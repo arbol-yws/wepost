@@ -1,0 +1,86 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model WechatAccount {
+  id                     String    @id @default(cuid())
+  name                   String
+  originalId             String?
+  appid                  String    @unique
+  appsecret              String?
+  accountType            String    @default("service") // service | subscription
+  avatarUrl              String?
+  authType               String    @default("direct")  // direct | component
+  authorizerRefreshToken String?
+  accessToken            String?
+  tokenExpiresAt         DateTime?
+  authStatus             String    @default("active")  // active | expired | disabled
+  principalName          String?
+  createdAt              DateTime  @default(now())
+  updatedAt              DateTime  @updatedAt
+
+  articles    Article[]
+  imageAssets WechatImageAsset[]
+  tasks       PublishTask[]
+}
+
+model Article {
+  id               String    @id @default(cuid())
+  accountId        String
+  title            String
+  author           String?
+  digest           String?
+  contentHtml      String
+  contentWechat    String?
+  contentSourceUrl String?
+  coverImageUrl    String?
+  thumbMediaId     String?
+  mediaId          String?   // 微信返回的草稿 media_id 或发布 article_id
+  articleType      String    @default("draft") // draft | freepublish
+  syncStatus       String    @default("local") // local | pushed | published | failed
+  errorMessage     String?
+  wechatUrl        String?   // 文章阅读链接 (针对已发布)
+  needOpenComment  Int       @default(1)
+  onlyFansCanComment Int     @default(0)
+  publishedAt      DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  account WechatAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  tasks   PublishTask[]
+}
+
+model WechatImageAsset {
+  id            String   @id @default(cuid())
+  accountId     String
+  originUrlHash String
+  originUrl     String
+  wechatUrl     String
+  wechatMediaId String?
+  assetType     String   @default("uploadimg") // uploadimg | thumb
+  createdAt     DateTime @default(now())
+
+  account WechatAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@unique([accountId, originUrlHash, assetType])
+}
+
+model PublishTask {
+  id            String   @id @default(cuid())
+  accountId     String
+  articleId     String
+  taskType      String   @default("push_draft") // push_draft | freepublish
+  status        String   @default("pending")    // pending | processing | success | failed
+  retryCount    Int      @default(0)
+  resultPayload String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  account WechatAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  article Article       @relation(fields: [articleId], references: [id], onDelete: Cascade)
+}

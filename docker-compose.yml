@@ -1,0 +1,24 @@
+version: "3.8"
+
+services:
+  wepost:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: wepost
+    restart: unless-stopped
+    ports:
+      - "3000:3000"   # Web 管理后台
+      - "3001:3001"   # 微信公众号草稿箱 MCP 服务 (SSE)
+    environment:
+      - NODE_ENV=production
+      - SERVICE_MODE=all        # 运行模式: all (全部) | web (仅后台) | mcp (仅MCP服务)
+      - PORT=3000
+      - MCP_PORT=3001
+      - MCP_API_KEY=sk-wepost-secret-key-2026
+      - DATABASE_URL=file:/app/prisma/dev.db
+    volumes:
+      # 持久化挂载：数据库、配置与图片去重缓存
+      - ./prisma:/app/prisma
+      - ./data:/app/data
+      - ./config:/app/config
