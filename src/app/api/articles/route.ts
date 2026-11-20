@@ -5,8 +5,11 @@ export async function GET(request: Request) {
   try {
     const { searchParams } = new URL(request.url);
     const accountId = searchParams.get("accountId");
-    const articleType = searchParams.get("type"); // draft | freepublish
+    const stage = searchParams.get("stage");
+    const rawType = searchParams.get("type"); // news | newspic | all | (旧) draft | (旧) freepublish
     const search = searchParams.get("search");
+    const page = Math.max(1, parseInt(searchParams.get("page") || "1", 10));
+    const pageSize = Math.max(1, Math.min(100, parseInt(searchParams.get("pageSize") || "6", 10)));
 
     if (!accountId) {
       return NextResponse.json(
@@ -17,8 +20,18 @@ export async function GET(request: Request) {
 
     const where: any = { accountId };
 
-    if (articleType) {
-      where.articleType = articleType;
+    // 生命周期阶段过滤 (草稿箱 vs 已发布)
+    if (stage === "draft" || rawType === "draft") {
+      where.syncStatus = { not: "published" };
+    } else if (stage === "published" || rawType === "freepublish") {
+      where.syncStatus = "published";
+    }
+
+    // 内容形态过滤 (文章 news vs 贴图 newspic)
+    if (rawType === "news") {
+      where.articleType = { in: ["news", "draft"] };
+    } else if (rawType === "newspic") {
+      where.articleType = "newspic";
     }
 
     if (search) {
@@ -29,11 +42,16 @@ export async function GET(request: Request) {
       ];
     }
 
+    const total = await prisma.article.count({ where });
+    const totalPages = Math.ceil(total / pageSize);
+
     const includeContent = searchParams.get("includeContent") === "true";
 
     const articles = await prisma.article.findMany({
       where,
       orderBy: { updatedAt: "desc" },
+      skip: (page - 1) * pageSize,
+      take: pageSize,
       select: includeContent
         ? undefined
         : {
@@ -57,7 +75,17 @@ export async function GET(request: Request) {
           },
     });
 
-    return NextResponse.json({ success: true, data: articles });
+    return NextResponse.json({
+      success: true,
+      data: articles,
+      pagination: {
+        total,
+        page,
+        pageSize,
+        totalPages,
+        hasMore: page < totalPages,
+      },
+    });
   } catch (error: any) {
     return NextResponse.json(
       { success: false, message: error.message || "获取文章列表失败" },

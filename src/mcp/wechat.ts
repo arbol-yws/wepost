@@ -439,7 +439,7 @@ export class WeChatService {
           digest,
           contentHtml: content,
           coverImageUrl: cover_image,
-          articleType: "draft",
+          articleType: "news",
           syncStatus: "local",
         },
       });
@@ -498,7 +498,7 @@ export class WeChatService {
         coverImageUrl: cover_image,
         thumbMediaId,
         mediaId,
-        articleType: "draft",
+        articleType: "news",
         syncStatus: "pushed",
       },
     });
