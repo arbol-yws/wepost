@@ -993,4 +993,229 @@ export class WeChatService {
       media_id,
     };
   }
+
+  /**
+   * 6. publish_draft — 正式发布草稿 (支持“发表”与“群发”两种形态)
+   * - "publish": 发表模式（默认，freepublish，不占用群发次数，无手机强打扰，生成永久公开长效链接并在主页展示）
+   * - "mass_send": 群发模式（向所有关注者推送手机强提醒，占用公众号每日/月群发配额）
+   */
+  public async publishDraft(params: {
+    appid: string;
+    media_id?: string;
+    local_id?: string;
+    publish_type?: "publish" | "mass_send";
+    send_ignore_reprint?: number;
+  }): Promise<{
+    success: boolean;
+    publish_type: string;
+    media_id: string;
+    publish_id?: string;
+    msg_id?: number | string;
+    message: string;
+  }> {
+    const { appid, publish_type = "publish", send_ignore_reprint = 0 } = params;
+    let { media_id, local_id } = params;
+    const account = await this.getAccount(appid);
+
+    let article: any = null;
+    if (local_id) {
+      article = await prisma.article.findFirst({
+        where: { id: local_id, accountId: account.id },
+      });
+      if (!article) {
+        throw new Error(`找不到指定的本地草稿记录: local_id=${local_id}`);
+      }
+      if (!media_id) {
+        media_id = article.mediaId || undefined;
+      }
+    }
+
+    // 若本地记录尚未推送到微信草稿箱，自动先执行推送
+    if (!media_id) {
+      if (article) {
+        console.log(`[Publish] 文章尚未入微信草稿箱，正在自动先推送到草稿箱...`);
+        const pushRes = await this.pushDraftToWechat({
+          appid,
+          local_id: article.id,
+        });
+        media_id = pushRes.media_id;
+      } else {
+        throw new Error("请提供有效的 media_id 或 local_id");
+      }
+    }
+
+    const token = await this.getAccessToken(appid);
+
+    // 模式 A: 群发模式 (向所有粉丝推送强通知，消耗公众号每日/月群发配额)
+    if (publish_type === "mass_send") {
+      console.log(`[Publish] 正在执行微信官方【群发消息 (mass_send)】...`);
+      const res = await axios.post(
+        `https://api.weixin.qq.com/cgi-bin/message/mass/sendall?access_token=${token}`,
+        {
+          filter: {
+            is_to_all: true,
+          },
+          mpnews: {
+            media_id,
+          },
+          msgtype: "mpnews",
+          send_ignore_reprint,
+        },
+        { timeout: 25000 }
+      );
+
+      if (res.data.errcode && res.data.errcode !== 0) {
+        throw new Error(`微信群发失败 [${res.data.errcode}]: ${res.data.errmsg}`);
+      }
+
+      const msgId = res.data.msg_id;
+
+      // 更新数据库状态
+      await prisma.article.updateMany({
+        where: { accountId: account.id, mediaId: media_id },
+        data: {
+          syncStatus: "published",
+          articleType: "mass_send",
+          publishedAt: new Date(),
+          updatedAt: new Date(),
+        },
+      });
+
+      return {
+        success: true,
+        publish_type: "mass_send",
+        media_id,
+        msg_id: msgId,
+        message: "微信群发任务已成功提交！微信将向全部关注粉丝推送手机消息通知（消耗公众号群发配额）",
+      };
+    }
+
+    // 模式 B: 发表模式 (freepublish，不消耗群发配额，无手机强打扰，生成永久公开链接并在公众号主页展示)
+    console.log(`[Publish] 正在执行微信官方【发表 (freepublish)】...`);
+    const res = await axios.post(
+      `https://api.weixin.qq.com/cgi-bin/freepublish/submit?access_token=${token}`,
+      { media_id },
+      { timeout: 25000 }
+    );
+
+    if (res.data.errcode && res.data.errcode !== 0) {
+      throw new Error(`微信发表失败 [${res.data.errcode}]: ${res.data.errmsg}`);
+    }
+
+    const publishId = res.data.publish_id;
+
+    // 更新数据库状态
+    await prisma.article.updateMany({
+      where: { accountId: account.id, mediaId: media_id },
+      data: {
+        syncStatus: "published",
+        articleType: "freepublish",
+        publishedAt: new Date(),
+        updatedAt: new Date(),
+      },
+    });
+
+    return {
+      success: true,
+      publish_type: "publish",
+      media_id,
+      publish_id: publishId,
+      message: "微信发表任务已成功提交！微信后台审核通过后将生成永久公开阅读链接并在公众号主页展示（不占用群发次数）",
+    };
+  }
+
+  /**
+   * 7. get_publish_status — 查询发表任务审核与发布状态，发布成功可获取永久公开文章链接
+   */
+  public async getPublishStatus(params: {
+    appid: string;
+    publish_id: string;
+  }): Promise<{
+    success: boolean;
+    publish_id: string;
+    publish_status: number;
+    status_desc: string;
+    article_id?: string;
+    article_url?: string;
+  }> {
+    const { appid, publish_id } = params;
+    const account = await this.getAccount(appid);
+    const token = await this.getAccessToken(appid);
+
+    const res = await axios.post(
+      `https://api.weixin.qq.com/cgi-bin/freepublish/get?access_token=${token}`,
+      { publish_id },
+      { timeout: 15000 }
+    );
+
+    if (res.data.errcode && res.data.errcode !== 0) {
+      throw new Error(`查询发表状态失败 [${res.data.errcode}]: ${res.data.errmsg}`);
+    }
+
+    const status = res.data.publish_status; // 0: 成功, 1: 发布中, 2: 原创失败, 3: 常规失败
+    let statusDesc = "发布中";
+    if (status === 0) statusDesc = "发布成功";
+    else if (status === 1) statusDesc = "正在发布审核中";
+    else if (status === 2) statusDesc = "发布失败：原创冲突拦截";
+    else if (status === 3) statusDesc = "发布失败：常规校验失败";
+
+    const articleId = res.data.article_id;
+    const articleUrl = res.data.article_detail?.item?.[0]?.article_url;
+
+    // 若已成功并生成永久文章长效链接，同步保存至数据库
+    if (status === 0 && articleUrl) {
+      await prisma.article.updateMany({
+        where: { accountId: account.id, mediaId: articleId },
+        data: {
+          wechatUrl: articleUrl,
+        },
+      });
+    }
+
+    return {
+      success: true,
+      publish_id,
+      publish_status: status,
+      status_desc: statusDesc,
+      article_id: articleId,
+      article_url: articleUrl,
+    };
+  }
+
+  /**
+   * 8. update_account / rename_account — 修改公众号显示名称与配置
+   */
+  public async updateAccount(params: {
+    appid: string;
+    name?: string;
+    appsecret?: string;
+    originalId?: string;
+    accountType?: string;
+  }): Promise<{
+    success: boolean;
+    appid: string;
+    name: string;
+    message: string;
+  }> {
+    const { appid, name, appsecret, originalId, accountType } = params;
+    const account = await this.getAccount(appid);
+
+    const updated = await prisma.wechatAccount.update({
+      where: { id: account.id },
+      data: {
+        ...(name && { name: name.trim() }),
+        ...(appsecret && { appsecret: appsecret.trim() }),
+        ...(originalId !== undefined && { originalId: originalId.trim() }),
+        ...(accountType && { accountType }),
+        updatedAt: new Date(),
+      },
+    });
+
+    return {
+      success: true,
+      appid: updated.appid,
+      name: updated.name,
+      message: `公众号信息已更新，当前名称为: 【${updated.name}】`,
+    };
+  }
 }

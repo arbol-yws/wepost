@@ -59,6 +59,13 @@ export async function PUT(
   }
 }
 
+export async function PATCH(
+  request: Request,
+  { params }: { params: { id: string } }
+) {
+  return PUT(request, { params });
+}
+
 export async function DELETE(
   request: Request,
   { params }: { params: { id: string } }

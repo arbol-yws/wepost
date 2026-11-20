@@ -12,6 +12,7 @@ import {
   HelpCircle,
   ExternalLink,
   RefreshCw,
+  Pencil,
 } from "lucide-react";
 
 export default function AccountsPage() {
@@ -25,6 +26,62 @@ export default function AccountsPage() {
   const [accountType, setAccountType] = useState("service");
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
+
+  // 修改/改名模态框状态
+  const [editModalOpen, setEditModalOpen] = useState(false);
+  const [editId, setEditId] = useState("");
+  const [editAppid, setEditAppid] = useState("");
+  const [editName, setEditName] = useState("");
+  const [editAppsecret, setEditAppsecret] = useState("");
+  const [editOriginalId, setEditOriginalId] = useState("");
+  const [editAccountType, setEditAccountType] = useState("service");
+  const [editSaving, setEditSaving] = useState(false);
+  const [editError, setEditError] = useState("");
+
+  const openEditModal = (acc: Account) => {
+    setEditId(acc.id);
+    setEditAppid(acc.appid);
+    setEditName(acc.name);
+    setEditAccountType(acc.accountType);
+    setEditOriginalId(acc.originalId || "");
+    setEditAppsecret("");
+    setEditError("");
+    setEditModalOpen(true);
+  };
+
+  const handleUpdateAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editName.trim()) {
+      setEditError("公众号名称不能为空");
+      return;
+    }
+    setEditSaving(true);
+    setEditError("");
+    try {
+      const res = await fetch(`/api/accounts/${editId}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: editName.trim(),
+          accountType: editAccountType,
+          originalId: editOriginalId.trim(),
+          ...(editAppsecret.trim() ? { appsecret: editAppsecret.trim() } : {}),
+        }),
+      });
+
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        setEditError(data.message || "更新失败");
+      } else {
+        await refreshAccounts();
+        setEditModalOpen(false);
+      }
+    } catch (err: any) {
+      setEditError(`请求错误: ${err.message}`);
+    } finally {
+      setEditSaving(false);
+    }
+  };
 
   const handleAddAccount = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -135,13 +192,22 @@ export default function AccountsPage() {
                     </div>
                   </div>
 
-                  <button
-                    onClick={() => handleDelete(acc.id, acc.name)}
-                    className="text-gray-400 hover:text-red-500 p-1.5 rounded transition-colors"
-                    title="移除公众号"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                  <div className="flex items-center gap-1">
+                    <button
+                      onClick={() => openEditModal(acc)}
+                      className="text-gray-400 hover:text-emerald-600 p-1.5 rounded-lg hover:bg-emerald-50 transition-colors"
+                      title="修改公众号名称与配置"
+                    >
+                      <Pencil className="w-4 h-4" />
+                    </button>
+                    <button
+                      onClick={() => handleDelete(acc.id, acc.name)}
+                      className="text-gray-400 hover:text-red-500 p-1.5 rounded-lg hover:bg-red-50 transition-colors"
+                      title="移除公众号"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
                 </div>
 
                 <div className="space-y-1.5 text-xs text-gray-500 mb-6 bg-gray-50 p-3 rounded-lg font-mono">
@@ -306,6 +372,111 @@ export default function AccountsPage() {
                   className="px-4 py-2 bg-emerald-600 text-white rounded-lg text-xs font-medium hover:bg-emerald-700 disabled:opacity-50"
                 >
                   {saving ? "保存中..." : "确认添加"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* 弹窗：编辑/修改公众号信息（支持改名） */}
+      {editModalOpen && (
+        <div className="fixed inset-0 bg-black/40 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl relative animate-in fade-in duration-200">
+            <h2 className="text-lg font-bold text-gray-900 mb-1">修改公众号配置</h2>
+            <p className="text-xs text-gray-500 mb-5">
+              可修改公众号显示名称、账号类型及密钥等配置
+            </p>
+
+            {editError && (
+              <div className="mb-4 p-3 bg-red-50 border border-red-200 text-red-600 text-xs rounded-lg">
+                {editError}
+              </div>
+            )}
+
+            <form onSubmit={handleUpdateAccount} className="space-y-4">
+              <div>
+                <label className="block text-xs font-semibold text-gray-700 mb-1">
+                  公众号名称 <span className="text-red-500">*</span>
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={editName}
+                  onChange={(e) => setEditName(e.target.value)}
+                  placeholder="例如：科技早知道"
+                  className="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-gray-700 mb-1">
+                  开发者 AppID (不可修改)
+                </label>
+                <input
+                  type="text"
+                  disabled
+                  value={editAppid}
+                  className="w-full px-3 py-2 bg-gray-100 border border-gray-200 rounded-lg text-sm font-mono text-gray-500 cursor-not-allowed"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-gray-700 mb-1">
+                  开发者 AppSecret (留空表示不修改)
+                </label>
+                <input
+                  type="password"
+                  value={editAppsecret}
+                  onChange={(e) => setEditAppsecret(e.target.value.trim())}
+                  placeholder="若无需重置密钥请留空"
+                  className="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-lg text-sm font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-medium text-gray-700 mb-1">
+                    账号类型
+                  </label>
+                  <select
+                    value={editAccountType}
+                    onChange={(e) => setEditAccountType(e.target.value)}
+                    className="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                  >
+                    <option value="service">服务号</option>
+                    <option value="subscription">订阅号</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-gray-700 mb-1">
+                    原始 ID
+                  </label>
+                  <input
+                    type="text"
+                    value={editOriginalId}
+                    onChange={(e) => setEditOriginalId(e.target.value.trim())}
+                    placeholder="gh_xxx"
+                    className="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-lg text-sm font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-3 pt-4 border-t border-gray-100">
+                <button
+                  type="button"
+                  onClick={() => setEditModalOpen(false)}
+                  className="px-4 py-2 border border-gray-200 rounded-lg text-xs font-medium text-gray-600 hover:bg-gray-50"
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  disabled={editSaving}
+                  className="px-4 py-2 bg-emerald-600 text-white rounded-lg text-xs font-medium hover:bg-emerald-700 disabled:opacity-50"
+                >
+                  {editSaving ? "保存中..." : "保存修改"}
                 </button>
               </div>
             </form>

@@ -73,7 +73,11 @@
 
 | 工具名称 | 功能说明 | 对应微信官方接口 | 必填参数 |
 | :--- | :--- | :--- | :--- |
-| **`create_draft`** | 新建草稿（自动转链正文图与封面） | `draft/add` | `appid`, `title`, `content`, `cover_image` |
+| **`create_draft`** | 新建普通图文草稿（自动转链正文图与封面素材） | `draft/add` | `appid`, `title`, `content`, `cover_image` |
+| **`create_newspic_draft`** | 新建小绿书/贴图（图片消息）草稿 | `draft/add (newspic)` | `appid`, `title`, `content`, `images` |
+| **`push_draft_to_wechat`** | 将本地暂存的草稿（local）推送到微信草稿箱 | `draft/add` | `appid`, `local_id` |
+| **`publish_draft`** | 正式发布草稿（支持发表与群发两种模式） | `freepublish/submit` / `message/mass/sendall` | `appid`, (`media_id` 或 `local_id`) |
+| **`get_publish_status`** | 查询发表任务进度与线上永久公开链接 | `freepublish/get` | `appid`, `publish_id` |
 | **`list_drafts`** | 分页列出公众号草稿箱 | `draft/batchget` | `appid`, (`offset`, `count`) |
 | **`get_draft`** | 读取单篇草稿完整内容 | `draft/get` | `appid`, `media_id` |
 | **`update_draft`** | 整篇更新草稿（图片自动去重） | `draft/update` | `appid`, `media_id`, `title`, `content`, `cover_image` |

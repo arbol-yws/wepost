@@ -236,6 +236,112 @@ export function registerMcpTools(server: Server) {
             required: ["appid", "media_id"],
           },
         },
+        {
+          name: "publish_draft",
+          description:
+            "将草稿箱中的文章正式发布到微信公众号。支持两种模式：1. 'publish'（发表模式，默认）：不消耗群发配额，无手机强提醒，生成永久公开阅读链接并在公众号主页展示；2. 'mass_send'（群发模式）：向全部关注者推送微信手机通知强提醒，占用公众号每日/月群发配额（订阅号每天限1次，服务号每月限4次）。支持传入 media_id 或 local_id。",
+          inputSchema: {
+            type: "object",
+            properties: {
+              appid: {
+                type: "string",
+                description: "目标公众号的 AppID",
+              },
+              media_id: {
+                type: "string",
+                description: "微信草稿箱 media_id（与 local_id 至少填其一）",
+              },
+              local_id: {
+                type: "string",
+                description: "本地草稿唯一ID（若该草稿尚未推送到微信草稿箱，将自动先推送再发布）",
+              },
+              publish_type: {
+                type: "string",
+                enum: ["publish", "mass_send"],
+                description:
+                  "发布类型：'publish' 为发表模式（默认，不消耗群发配额，生成永久公开链接并在公众号主页展示）；'mass_send' 为群发模式（向所有粉丝发送微信强通知，消耗群发配额）",
+                default: "publish",
+              },
+              send_ignore_reprint: {
+                type: "integer",
+                enum: [0, 1],
+                description:
+                  "群发模式下遇到原创校验冲突时是否继续发送：0为不发送，1为以分享形式继续发送，默认0",
+                default: 0,
+              },
+            },
+            required: ["appid"],
+          },
+        },
+        {
+          name: "get_publish_status",
+          description:
+            "查询发表（freepublish）任务的审核下发状态，并在发布成功后返回官方永久公开访问长效链接（article_url）",
+          inputSchema: {
+            type: "object",
+            properties: {
+              appid: {
+                type: "string",
+                description: "目标公众号的 AppID",
+              },
+              publish_id: {
+                type: "string",
+                description: "publish_draft 返回的发布任务编号 publish_id",
+              },
+            },
+            required: ["appid", "publish_id"],
+          },
+        },
+        {
+          name: "update_account",
+          description:
+            "修改已配置微信公众号的名称（给公众号改名）、开发者密钥 AppSecret 或原始 ID",
+          inputSchema: {
+            type: "object",
+            properties: {
+              appid: {
+                type: "string",
+                description: "目标公众号的 AppID",
+              },
+              name: {
+                type: "string",
+                description: "新的公众号显示名称（如：科技观察局）",
+              },
+              appsecret: {
+                type: "string",
+                description: "可选，更新公众号的开发者密钥 AppSecret",
+              },
+              originalId: {
+                type: "string",
+                description: "可选，公众号微信原始ID（gh_开头）",
+              },
+              accountType: {
+                type: "string",
+                enum: ["service", "subscription"],
+                description: "可选，公众号类型：service 服务号，subscription 订阅号",
+              },
+            },
+            required: ["appid"],
+          },
+        },
+        {
+          name: "rename_account",
+          description: "给已配置公众号改名（update_account 的便捷别名）",
+          inputSchema: {
+            type: "object",
+            properties: {
+              appid: {
+                type: "string",
+                description: "目标公众号的 AppID",
+              },
+              name: {
+                type: "string",
+                description: "新的公众号名称",
+              },
+            },
+            required: ["appid", "name"],
+          },
+        },
       ],
     };
   });
@@ -425,6 +531,75 @@ export function registerMcpTools(server: Server) {
                   message: "草稿已成功从草稿箱删除",
                   media_id: res.media_id,
                 }, null, 2),
+              },
+            ],
+          };
+        }
+
+        case "publish_draft": {
+          const { appid, media_id, local_id, publish_type, send_ignore_reprint } = args as any;
+          if (!appid) {
+            throw new McpError(ErrorCode.InvalidParams, "缺少必填参数: appid");
+          }
+          if (!media_id && !local_id) {
+            throw new McpError(ErrorCode.InvalidParams, "必须提供 media_id 或 local_id 之一");
+          }
+
+          const res = await wechat.publishDraft({
+            appid,
+            media_id,
+            local_id,
+            publish_type,
+            send_ignore_reprint,
+          });
+
+          return {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify(res, null, 2),
+              },
+            ],
+          };
+        }
+
+        case "get_publish_status": {
+          const { appid, publish_id } = args as any;
+          if (!appid || !publish_id) {
+            throw new McpError(ErrorCode.InvalidParams, "缺少必填参数: appid, publish_id");
+          }
+
+          const res = await wechat.getPublishStatus({ appid, publish_id });
+          return {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify(res, null, 2),
+              },
+            ],
+          };
+        }
+
+        case "update_account":
+        case "rename_account": {
+          const { appid, name, appsecret, originalId, accountType } = args as any;
+          if (!appid) {
+            throw new McpError(ErrorCode.InvalidParams, "缺少必填参数: appid");
+          }
+
+          const res = await wechat.updateAccount({
+            appid,
+            name,
+            appsecret,
+            originalId,
+            accountType,
+          });
+
+          return {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify(res, null, 2),
               },
             ],
           };
