@@ -19,8 +19,17 @@ export async function POST(
       if (draftRes.item && Array.isArray(draftRes.item)) {
         for (const it of draftRes.item) {
           const mediaId = it.media_id;
+          const updateTime = it.update_time
+            ? new Date(it.update_time * 1000)
+            : new Date();
           const newsItems = it.content?.news_item || [];
+
           for (const item of newsItems) {
+            const articleType =
+              item.article_type === "newspic" || item.image_info
+                ? "newspic"
+                : "news";
+
             // 根据 accountId 与 media_id 进行查找与更新
             const existing = await prisma.article.findFirst({
               where: {
@@ -39,11 +48,16 @@ export async function POST(
                   digest: item.digest || null,
                   contentHtml: item.content || "",
                   contentSourceUrl: item.content_source_url || null,
-                  coverImageUrl: item.thumb_url || null,
+                  // 微信 thumb_url 防盗链无法显示，若原记录有非微信CDN图则保留，否则置空
+                  coverImageUrl:
+                    existing.coverImageUrl && !existing.coverImageUrl.includes("qpic.cn")
+                      ? existing.coverImageUrl
+                      : null,
                   thumbMediaId: item.thumb_media_id || null,
                   syncStatus: "pushed",
-                  articleType: "draft",
+                  articleType,
                   wechatUrl: item.url || null,
+                  updatedAt: updateTime,
                 },
               });
             } else {
@@ -55,12 +69,13 @@ export async function POST(
                   digest: item.digest || null,
                   contentHtml: item.content || "",
                   contentSourceUrl: item.content_source_url || null,
-                  coverImageUrl: item.thumb_url || null,
+                  coverImageUrl: null,
                   thumbMediaId: item.thumb_media_id || null,
                   mediaId,
-                  articleType: "draft",
+                  articleType,
                   syncStatus: "pushed",
                   wechatUrl: item.url || null,
+                  updatedAt: updateTime,
                 },
               });
             }

@@ -486,6 +486,19 @@ export class WeChatService {
     const mediaId = res.data.media_id;
     const articleId = res.data.item?.[0]?.article_id;
 
+    // 尝试立刻查询获取微信草稿的在线预览链接 url
+    let wechatUrl: string | null = null;
+    try {
+      const getDraftRes = await axios.post(
+        `https://api.weixin.qq.com/cgi-bin/draft/get?access_token=${token}`,
+        { media_id: mediaId },
+        { timeout: 8000 }
+      );
+      if (getDraftRes.data?.news_item?.[0]?.url) {
+        wechatUrl = getDraftRes.data.news_item[0].url;
+      }
+    } catch {}
+
     // 4. 写入 PostgreSQL 数据库
     const article = await prisma.article.create({
       data: {
@@ -500,6 +513,7 @@ export class WeChatService {
         mediaId,
         articleType: "news",
         syncStatus: "pushed",
+        wechatUrl,
       },
     });
 
@@ -602,6 +616,19 @@ export class WeChatService {
     const mediaId = res.data.media_id;
     const articleId = res.data.item?.[0]?.article_id;
 
+    // 尝试立刻查询获取微信草稿的在线预览链接 url
+    let wechatUrl: string | null = null;
+    try {
+      const getDraftRes = await axios.post(
+        `https://api.weixin.qq.com/cgi-bin/draft/get?access_token=${token}`,
+        { media_id: mediaId },
+        { timeout: 8000 }
+      );
+      if (getDraftRes.data?.news_item?.[0]?.url) {
+        wechatUrl = getDraftRes.data.news_item[0].url;
+      }
+    } catch {}
+
     const article = await prisma.article.create({
       data: {
         accountId: account.id,
@@ -615,6 +642,7 @@ export class WeChatService {
         mediaId,
         articleType: "newspic",
         syncStatus: "pushed",
+        wechatUrl,
       },
     });
 
@@ -700,12 +728,25 @@ export class WeChatService {
       const mediaId = res.data.media_id;
       const articleId = res.data.item?.[0]?.article_id;
 
+      let wechatUrl: string | null = null;
+      try {
+        const getDraftRes = await axios.post(
+          `https://api.weixin.qq.com/cgi-bin/draft/get?access_token=${token}`,
+          { media_id: mediaId },
+          { timeout: 8000 }
+        );
+        if (getDraftRes.data?.news_item?.[0]?.url) {
+          wechatUrl = getDraftRes.data.news_item[0].url;
+        }
+      } catch {}
+
       await prisma.article.update({
         where: { id: article.id },
         data: {
           mediaId,
           thumbMediaId: mediaIds[0],
           syncStatus: "pushed",
+          wechatUrl: wechatUrl || article.wechatUrl,
           updatedAt: new Date(),
         },
       });
@@ -760,6 +801,18 @@ export class WeChatService {
     const mediaId = res.data.media_id;
     const articleId = res.data.item?.[0]?.article_id;
 
+    let wechatUrl: string | null = null;
+    try {
+      const getDraftRes = await axios.post(
+        `https://api.weixin.qq.com/cgi-bin/draft/get?access_token=${token}`,
+        { media_id: mediaId },
+        { timeout: 8000 }
+      );
+      if (getDraftRes.data?.news_item?.[0]?.url) {
+        wechatUrl = getDraftRes.data.news_item[0].url;
+      }
+    } catch {}
+
     // 5. 更新本地数据库状态为 pushed
     await prisma.article.update({
       where: { id: article.id },
@@ -769,6 +822,7 @@ export class WeChatService {
         contentWechat: processedContent,
         digest,
         syncStatus: "pushed",
+        wechatUrl: wechatUrl || article.wechatUrl,
         updatedAt: new Date(),
       },
     });

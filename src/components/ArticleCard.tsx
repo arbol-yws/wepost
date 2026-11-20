@@ -10,6 +10,8 @@ import {
   User,
   AlertTriangle,
   CheckCircle,
+  FileText,
+  Image as ImageIcon,
 } from "lucide-react";
 
 export interface ArticleItem {
@@ -34,6 +36,7 @@ interface ArticleCardProps {
 
 export function ArticleCard({ article, onRefresh }: ArticleCardProps) {
   const [loadingAction, setLoadingAction] = useState<string | null>(null);
+  const [imgError, setImgError] = useState(false);
 
   // 推送到草稿箱
   const handlePushToDraft = async () => {
@@ -123,18 +126,45 @@ export function ArticleCard({ article, onRefresh }: ArticleCardProps) {
     <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden hover:shadow-md transition-shadow flex flex-col justify-between">
       <div>
         {/* 封面图展示 */}
-        {article.coverImageUrl ? (
+        {article.coverImageUrl && !imgError ? (
           <div className="w-full h-44 bg-gray-100 overflow-hidden relative border-b border-gray-100">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
               src={article.coverImageUrl}
               alt={article.title}
+              onError={() => setImgError(true)}
               className="w-full h-full object-cover"
             />
           </div>
         ) : (
-          <div className="w-full h-24 bg-gradient-to-r from-emerald-500/10 to-teal-500/10 flex items-center justify-center text-gray-400 text-xs border-b border-gray-100">
-            无封面图 (推送时自动提取正文首图)
+          <div
+            className={`w-full h-20 flex items-center justify-between px-5 border-b border-gray-100 ${
+              article.articleType === "newspic"
+                ? "bg-gradient-to-r from-purple-50 to-pink-50 text-purple-700"
+                : "bg-gradient-to-r from-emerald-50 to-teal-50 text-emerald-800"
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              <div
+                className={`w-8 h-8 rounded-lg flex items-center justify-center ${
+                  article.articleType === "newspic"
+                    ? "bg-purple-100 text-purple-600"
+                    : "bg-emerald-100 text-emerald-700"
+                }`}
+              >
+                {article.articleType === "newspic" ? (
+                  <ImageIcon className="w-4 h-4" />
+                ) : (
+                  <FileText className="w-4 h-4" />
+                )}
+              </div>
+              <span className="text-xs font-semibold">
+                {article.articleType === "newspic" ? "小绿书贴图消息" : "微信图文消息"}
+              </span>
+            </div>
+            <span className="text-[11px] opacity-60">
+              {article.syncStatus === "pushed" ? "已存入草稿箱" : "本地草稿"}
+            </span>
           </div>
         )}
 

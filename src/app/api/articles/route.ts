@@ -75,9 +75,21 @@ export async function GET(request: Request) {
           },
     });
 
+    const sanitizedArticles = articles.map((art) => {
+      let cover = art.coverImageUrl;
+      // 微信 CDN 域名的图片有防盗链拦截限制，不返回给前端以避免破图
+      if (cover && (cover.includes("mmbiz.qpic.cn") || cover.includes("qpic.cn"))) {
+        cover = null;
+      }
+      return {
+        ...art,
+        coverImageUrl: cover,
+      };
+    });
+
     return NextResponse.json({
       success: true,
-      data: articles,
+      data: sanitizedArticles,
       pagination: {
         total,
         page,
