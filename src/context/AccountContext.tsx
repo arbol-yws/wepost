@@ -1,6 +1,7 @@
 /**
  * 文件职责：全局公众号上下文 Provider，监听路由 pathname 变化，
- * 在 /login 页面跳过账号接口请求并在离开 /login 后自动刷新账号列表，修复登录后首页空白需刷新问题。
+ * 在 /login 页面跳过账号接口请求并在离开 /login 后自动刷新账号列表，
+ * 同时向外暴露加载状态与明确错误信息以支撑页面错误态与重试交互。
  */
 "use client";
 
@@ -57,6 +58,8 @@ interface AccountContextType {
   currentAccount: Account | null;
   /** 账号列表加载中标志 */
   loading: boolean;
+  /** 最近一次加载公众号列表的错误信息（无错误时为 null） */
+  error: string | null;
   /** 切换当前工作公众号并持久化到本地存储 */
   setCurrentAccount: (account: Account | null) => void;
   /** 主动重新从服务端拉取公众号列表 */
@@ -67,12 +70,13 @@ const AccountContext = createContext<AccountContextType>({
   accounts: [],
   currentAccount: null,
   loading: true,
+  error: null,
   setCurrentAccount: () => {},
   refreshAccounts: async () => {},
 });
 
 /**
- * 公众号上下文 Provider 组件，负责管理多账号切换与登录后自动刷新。
+ * 公众号上下文 Provider 组件，负责管理多账号切换、错误状态透出与登录后自动刷新。
  * @param props 包含子节点的属性对象
  * @returns Context Provider JSX
  */
@@ -81,6 +85,7 @@ export function AccountProvider({ children }: { children: React.ReactNode }) {
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [currentAccount, setCurrentAccount] = useState<Account | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const prevPathnameRef = useRef<string | null>(null);
   const hasLoadedOnceRef = useRef(false);
 
@@ -89,37 +94,53 @@ export function AccountProvider({ children }: { children: React.ReactNode }) {
    */
   const fetchAccounts = useCallback(async () => {
     setLoading(true);
+    setError(null);
     try {
       const res = await fetch("/api/accounts");
       if (!res.ok) {
         if (res.status === 401) {
           setAccounts([]);
           setCurrentAccount(null);
+          return;
         }
+        let message = `加载公众号列表失败 (HTTP ${res.status})`;
+        try {
+          const errJson = await res.json();
+          if (errJson?.message) message = errJson.message;
+        } catch {
+          // 忽略非 JSON 错误体
+        }
+        setError(message);
         return;
       }
+
       const json = await res.json();
-      if (json.success && Array.isArray(json.data)) {
-        setAccounts(json.data);
+      if (!json.success || !Array.isArray(json.data)) {
+        setError(json.message || "获取公众号列表响应格式异常");
+        return;
+      }
 
-        const savedId = localStorage.getItem("wepost_active_account_id");
-        if (savedId) {
-          const match = json.data.find((a: Account) => a.id === savedId);
-          if (match) {
-            setCurrentAccount(match);
-            return;
-          }
-        }
+      setAccounts(json.data);
 
-        if (json.data.length > 0) {
-          setCurrentAccount(json.data[0]);
-          localStorage.setItem("wepost_active_account_id", json.data[0].id);
-        } else {
-          setCurrentAccount(null);
+      const savedId = localStorage.getItem("wepost_active_account_id");
+      if (savedId) {
+        const match = json.data.find((a: Account) => a.id === savedId);
+        if (match) {
+          setCurrentAccount(match);
+          return;
         }
       }
-    } catch (e) {
+
+      if (json.data.length > 0) {
+        setCurrentAccount(json.data[0]);
+        localStorage.setItem("wepost_active_account_id", json.data[0].id);
+      } else {
+        setCurrentAccount(null);
+      }
+    } catch (e: any) {
+      const message = `网络异常，无法加载公众号列表：${e?.message || "请检查网络连接"}`;
       console.error("加载公众号失败:", e);
+      setError(message);
     } finally {
       setLoading(false);
     }
@@ -132,6 +153,7 @@ export function AccountProvider({ children }: { children: React.ReactNode }) {
 
     if (pathname === "/login") {
       setLoading(false);
+      setError(null);
       return;
     }
 
@@ -160,6 +182,7 @@ export function AccountProvider({ children }: { children: React.ReactNode }) {
         accounts,
         currentAccount,
         loading,
+        error,
         setCurrentAccount: handleSetCurrentAccount,
         refreshAccounts: fetchAccounts,
       }}

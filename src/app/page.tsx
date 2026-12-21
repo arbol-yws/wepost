@@ -1,12 +1,13 @@
 /**
  * 文件职责：草稿箱管理首页（/），支持按类型筛选、300ms 防抖与 AbortController 搜索、
- * 复用共享分页组件以及从微信拉取全量同步并透出失败/部分失败提示。
+ * 明确错误态与「重新加载」按钮、复用共享分页组件以及全局 Toast 同步反馈。
  */
 "use client";
 
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import Link from "next/link";
 import { useAccount } from "@/context/AccountContext";
+import { useFeedback } from "@/components/FeedbackProvider";
 import { ArticleCard, ArticleItem } from "@/components/ArticleCard";
 import { Pagination } from "@/components/Pagination";
 import {
@@ -25,9 +26,17 @@ import {
  * @returns 草稿箱页面 JSX
  */
 export default function DraftsPage() {
-  const { currentAccount, loading: accountLoading } = useAccount();
+  const {
+    currentAccount,
+    loading: accountLoading,
+    error: accountError,
+    refreshAccounts,
+  } = useAccount();
+  const { toast } = useFeedback();
+
   const [articles, setArticles] = useState<ArticleItem[]>([]);
   const [loading, setLoading] = useState(false);
+  const [fetchError, setFetchError] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [searchInput, setSearchInput] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
@@ -41,7 +50,7 @@ export default function DraftsPage() {
   });
   const abortRef = useRef<AbortController | null>(null);
 
-  // 搜索输入 300ms 防抖，并同步重置页码到第 1 页
+  // 搜索输入 300ms 防抖并重置页码到第 1 页
   useEffect(() => {
     const timer = setTimeout(() => {
       setDebouncedSearch(searchInput.trim());
@@ -56,7 +65,7 @@ export default function DraftsPage() {
   }, [currentAccount?.id]);
 
   /**
-   * 按当前账号、筛选条件、防抖关键词与页码加载草稿列表（带 AbortController 防乱序覆盖）。
+   * 按当前账号、筛选条件、防抖关键词与页码加载草稿列表（带 AbortController 与错误态捕获）。
    */
   const fetchDrafts = useCallback(async () => {
     if (!currentAccount) return;
@@ -66,6 +75,7 @@ export default function DraftsPage() {
     abortRef.current = controller;
 
     setLoading(true);
+    setFetchError(null);
     try {
       const url = new URL("/api/articles", window.location.origin);
       url.searchParams.set("accountId", currentAccount.id);
@@ -80,20 +90,24 @@ export default function DraftsPage() {
       url.searchParams.set("pageSize", String(pageSize));
 
       const res = await fetch(url.toString(), { signal: controller.signal });
-      const data = await res.json();
-      if (data.success) {
-        setArticles(data.data);
-        if (data.pagination) {
-          setPagination({
-            total: data.pagination.total,
-            totalPages: Math.max(1, data.pagination.totalPages),
-            hasMore: data.pagination.hasMore,
-          });
-        }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        setFetchError(data.message || `加载草稿列表失败 (HTTP ${res.status})`);
+        return;
+      }
+
+      setArticles(data.data || []);
+      if (data.pagination) {
+        setPagination({
+          total: data.pagination.total,
+          totalPages: Math.max(1, data.pagination.totalPages),
+          hasMore: data.pagination.hasMore,
+        });
       }
     } catch (e: any) {
       if (e?.name !== "AbortError") {
         console.error("加载草稿失败", e);
+        setFetchError(`网络异常，无法加载草稿列表：${e?.message || "请稍后重试"}`);
       }
     } finally {
       if (abortRef.current === controller) {
@@ -107,6 +121,7 @@ export default function DraftsPage() {
       void fetchDrafts();
     } else {
       setArticles([]);
+      setFetchError(null);
       setPagination({ total: 0, totalPages: 1, hasMore: false });
     }
     return () => {
@@ -124,7 +139,7 @@ export default function DraftsPage() {
   };
 
   /**
-   * 触发从微信同步草稿箱与已发布列表，真实提示完整错误或部分失败详情。
+   * 触发从微信同步草稿箱与已发布列表，通过全局 Toast 展示完整成功、部分失败或错误详情。
    */
   const handleSyncFromWechat = async () => {
     if (!currentAccount) return;
@@ -133,15 +148,18 @@ export default function DraftsPage() {
       const res = await fetch(`/api/accounts/${currentAccount.id}/sync`, {
         method: "POST",
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.success) {
-        alert(`同步失败: ${data.message || "微信接口返回错误"}`);
+        toast.error(`同步失败: ${data.message || `HTTP ${res.status}`}`);
+      } else if (data.partial) {
+        toast.warning(data.message || "部分同步完成，请查看失败阶段提示");
+        await fetchDrafts();
       } else {
-        alert(data.message || "同步完成！");
+        toast.success(data.message || "同步完成！");
         await fetchDrafts();
       }
     } catch (e: any) {
-      alert(`网络或接口错误: ${e.message}`);
+      toast.error(`网络或接口错误: ${e?.message || "请求失败"}`);
     } finally {
       setSyncing(false);
     }
@@ -149,6 +167,25 @@ export default function DraftsPage() {
 
   if (accountLoading) {
     return <div className="p-8 text-gray-500">正在初始化账号环境...</div>;
+  }
+
+  if (accountError) {
+    return (
+      <div className="bg-white rounded-2xl border border-red-200 p-10 text-center max-w-xl mx-auto mt-10 shadow-sm">
+        <div className="w-14 h-14 bg-red-50 text-red-600 rounded-full flex items-center justify-center mx-auto mb-4">
+          <AlertCircle className="w-7 h-7" />
+        </div>
+        <h2 className="text-lg font-bold text-gray-900 mb-2">加载账号列表失败</h2>
+        <p className="text-xs text-red-600 mb-6">{accountError}</p>
+        <button
+          type="button"
+          onClick={() => void refreshAccounts()}
+          className="inline-flex items-center gap-2 px-5 py-2.5 bg-emerald-600 text-white rounded-xl text-sm font-medium hover:bg-emerald-700"
+        >
+          <RefreshCw className="w-4 h-4" /> 重新加载
+        </button>
+      </div>
+    );
   }
 
   if (!currentAccount) {
@@ -183,12 +220,13 @@ export default function DraftsPage() {
             </span>
           </div>
           <p className="text-xs text-gray-500 mt-1">
-            浏览本地与微信后台草稿，支持一键图片转链并自动同步到微信公众平台草稿箱
+            浏览本地与微信后台草稿，支持在线编辑、一键图片转链并同步到微信公众平台草稿箱
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-3 flex-wrap">
           <button
+            type="button"
             onClick={handleSyncFromWechat}
             disabled={syncing}
             className="inline-flex items-center gap-2 px-4 py-2 border border-gray-200 bg-white rounded-xl text-sm font-medium text-gray-700 hover:bg-gray-50 hover:text-gray-900 transition-colors disabled:opacity-50 shadow-sm"
@@ -210,6 +248,7 @@ export default function DraftsPage() {
       <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4 mb-6">
         <div className="inline-flex p-1 bg-gray-100 rounded-xl gap-1 text-xs font-medium text-gray-600 self-start">
           <button
+            type="button"
             onClick={() => handleFilterChange("all")}
             className={`px-3 py-1.5 rounded-lg transition-all flex items-center gap-1.5 ${
               filterType === "all"
@@ -220,6 +259,7 @@ export default function DraftsPage() {
             <Layers className="w-3.5 h-3.5" /> 全部
           </button>
           <button
+            type="button"
             onClick={() => handleFilterChange("news")}
             className={`px-3 py-1.5 rounded-lg transition-all flex items-center gap-1.5 ${
               filterType === "news"
@@ -230,6 +270,7 @@ export default function DraftsPage() {
             <FileText className="w-3.5 h-3.5 text-indigo-600" /> 文章
           </button>
           <button
+            type="button"
             onClick={() => handleFilterChange("newspic")}
             className={`px-3 py-1.5 rounded-lg transition-all flex items-center gap-1.5 ${
               filterType === "newspic"
@@ -253,9 +294,22 @@ export default function DraftsPage() {
         </div>
       </div>
 
-      {/* 列表渲染 */}
+      {/* 列表渲染 / 加载态 / 错误态 */}
       {loading ? (
         <div className="p-16 text-center text-gray-400 text-sm">正在加载文章草稿...</div>
+      ) : fetchError ? (
+        <div className="bg-white rounded-2xl border border-red-200 p-12 text-center">
+          <AlertCircle className="w-10 h-10 text-red-500 mx-auto mb-3" />
+          <h3 className="text-base font-semibold text-gray-800 mb-1">加载草稿列表失败</h3>
+          <p className="text-xs text-red-600 mb-5 max-w-md mx-auto">{fetchError}</p>
+          <button
+            type="button"
+            onClick={() => void fetchDrafts()}
+            className="inline-flex items-center gap-1.5 px-4 py-2 bg-emerald-600 text-white rounded-xl text-xs font-medium hover:bg-emerald-700"
+          >
+            <RefreshCw className="w-3.5 h-3.5" /> 重新加载
+          </button>
+        </div>
       ) : articles.length === 0 ? (
         <div className="bg-white rounded-2xl border border-dashed border-gray-300 p-16 text-center">
           <FileText className="w-12 h-12 text-gray-300 mx-auto mb-3" />
@@ -267,6 +321,7 @@ export default function DraftsPage() {
           </p>
           <div className="flex justify-center gap-3">
             <button
+              type="button"
               onClick={handleSyncFromWechat}
               disabled={syncing}
               className="inline-flex items-center gap-1.5 px-4 py-2 border border-gray-200 rounded-lg text-xs font-medium text-gray-700 hover:bg-gray-50"

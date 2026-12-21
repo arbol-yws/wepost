@@ -3,12 +3,15 @@
  * 与安全图片加载模块（防路径穿越/SSRF/超大文件），实现草稿增改查删、贴图延迟上传、乐观锁推送、
  * urlHash/contentHash 双写去重缓存以及完整的发布状态机回写。
  */
-import crypto from "crypto";
 import axios from "axios";
 import FormData from "form-data";
 import * as cheerio from "cheerio";
 import { prisma } from "../lib/prisma";
-import { loadSafeImage } from "../lib/safe-image";
+import {
+  DEFAULT_IMAGE_TRANSFER_CONCURRENCY,
+  transferContentImagesBatch,
+  uploadAndCacheThumbAsset,
+} from "../lib/wechat/image-pipeline";
 import {
   WECHAT_JSON_TIMEOUT_MS,
   WECHAT_UPLOAD_TIMEOUT_MS,
@@ -61,15 +64,6 @@ export class WeChatService {
       WeChatService.instance = new WeChatService();
     }
     return WeChatService.instance;
-  }
-
-  /**
-   * 计算字符串或二进制缓冲区的 SHA-256 摘要。
-   * @param data 原始字符串或 Buffer
-   * @returns 十六进制哈希值
-   */
-  private sha256(data: string | Buffer): string {
-    return crypto.createHash("sha256").update(data).digest("hex");
   }
 
   /**
@@ -165,198 +159,18 @@ export class WeChatService {
   }
 
   /**
-   * 上传封面图或贴图永久素材，同时维护 urlHash 与 contentHash 双索引缓存，避免重复下载与上传。
+   * 调用微信底层接口上传单张正文图片二进制到微信 CDN（带 40001 自动重试与 30s 超时）。
    * @param appid 目标公众号 AppID
-   * @param coverPathOrUrl 图片来源（公网 URL / Base64 / 白名单本地路径 / 已有 media_id）
-   * @returns 微信永久素材 media_id
-   */
-  public async uploadCover(appid: string, coverPathOrUrl: string): Promise<string> {
-    // 0. 直接复用已存在的微信 media_id
-    if (
-      /^[a-zA-Z0-9_-]{20,80}$/.test(coverPathOrUrl) &&
-      !/\.(jpe?g|png|gif|webp)$/i.test(coverPathOrUrl)
-    ) {
-      return coverPathOrUrl;
-    }
-
-    const account = await this.getAccount(appid);
-    const urlHash = this.sha256(coverPathOrUrl);
-
-    // 1. 先按 urlHash 命中缓存，避免重复下载远端图片
-    const cachedByUrl = await prisma.wechatImageAsset.findUnique({
-      where: {
-        accountId_originUrlHash_assetType: {
-          accountId: account.id,
-          originUrlHash: urlHash,
-          assetType: "thumb",
-        },
-      },
-    });
-    if (cachedByUrl?.wechatMediaId) {
-      return cachedByUrl.wechatMediaId;
-    }
-
-    // 2. 使用安全图片模块加载（校验 SSRF、白名单目录、10MB 上限与魔数）
-    const { buffer, filename } = await loadSafeImage(coverPathOrUrl);
-    const contentHash = this.sha256(buffer);
-
-    // 3. 按内容哈希去重；命中时补写 urlHash 索引避免下次穿透
-    const cachedByContent = await prisma.wechatImageAsset.findUnique({
-      where: {
-        accountId_originUrlHash_assetType: {
-          accountId: account.id,
-          originUrlHash: contentHash,
-          assetType: "thumb",
-        },
-      },
-    });
-    if (cachedByContent?.wechatMediaId) {
-      if (urlHash !== contentHash) {
-        await prisma.wechatImageAsset.upsert({
-          where: {
-            accountId_originUrlHash_assetType: {
-              accountId: account.id,
-              originUrlHash: urlHash,
-              assetType: "thumb",
-            },
-          },
-          update: {
-            wechatMediaId: cachedByContent.wechatMediaId,
-            wechatUrl: cachedByContent.wechatUrl,
-          },
-          create: {
-            accountId: account.id,
-            originUrlHash: urlHash,
-            originUrl: coverPathOrUrl.slice(0, 500),
-            wechatUrl: cachedByContent.wechatUrl,
-            wechatMediaId: cachedByContent.wechatMediaId,
-            assetType: "thumb",
-          },
-        });
-      }
-      return cachedByContent.wechatMediaId;
-    }
-
-    // 4. 调用微信接口上传永久素材（带 40001 自动重试与 30s 超时）
-    console.log(
-      `[UploadCover] 正在上传微信永久素材, appid=${appid}, filename=${filename}, size=${buffer.length}`
-    );
-    const uploadRes = await this.callWechat(appid, async (token) => {
-      const form = new FormData();
-      form.append("media", buffer, { filename });
-      const res = await axios.post(
-        `https://api.weixin.qq.com/cgi-bin/material/add_material?access_token=${token}&type=image`,
-        form,
-        {
-          headers: form.getHeaders(),
-          timeout: WECHAT_UPLOAD_TIMEOUT_MS,
-        }
-      );
-      assertWechatResponseOk("上传封面永久素材", res.data);
-      const thumbMediaId = res.data.media_id || res.data.thumb_media_id;
-      if (!thumbMediaId) {
-        throw new Error(`微信未返回永久素材 media_id: ${JSON.stringify(res.data)}`);
-      }
-      return {
-        mediaId: String(thumbMediaId),
-        url: String(res.data.url || ""),
-      };
-    });
-
-    // 5. 同时写入 contentHash 与 urlHash 两条映射，防止同外链下次穿透重下
-    const hashesToWrite =
-      urlHash === contentHash ? [contentHash] : [contentHash, urlHash];
-    for (const hash of hashesToWrite) {
-      await prisma.wechatImageAsset.upsert({
-        where: {
-          accountId_originUrlHash_assetType: {
-            accountId: account.id,
-            originUrlHash: hash,
-            assetType: "thumb",
-          },
-        },
-        update: {
-          wechatMediaId: uploadRes.mediaId,
-          wechatUrl: uploadRes.url,
-          createdAt: new Date(),
-        },
-        create: {
-          accountId: account.id,
-          originUrlHash: hash,
-          originUrl: coverPathOrUrl.slice(0, 500),
-          wechatUrl: uploadRes.url,
-          wechatMediaId: uploadRes.mediaId,
-          assetType: "thumb",
-        },
-      });
-    }
-
-    return uploadRes.mediaId;
-  }
-
-  /**
-   * 上传图文正文内图片到微信 CDN，同时双写 urlHash 与 contentHash 映射修复缓存查写错位。
-   * @param appid 目标公众号 AppID
-   * @param imagePathOrUrl 图片来源（公网 URL / Base64 / 白名单本地路径）
+   * @param buffer 图片二进制数据
+   * @param filename 文件名
    * @returns 微信 CDN 图片 URL
    */
-  public async uploadContentImage(appid: string, imagePathOrUrl: string): Promise<string> {
-    const account = await this.getAccount(appid);
-    const urlHash = this.sha256(imagePathOrUrl);
-
-    // 1. 优先用 urlHash 查缓存，命中直接返回无需重下远端图片
-    const cachedByUrl = await prisma.wechatImageAsset.findUnique({
-      where: {
-        accountId_originUrlHash_assetType: {
-          accountId: account.id,
-          originUrlHash: urlHash,
-          assetType: "uploadimg",
-        },
-      },
-    });
-    if (cachedByUrl) {
-      return cachedByUrl.wechatUrl;
-    }
-
-    // 2. 安全加载图片并计算内容哈希
-    const { buffer, filename } = await loadSafeImage(imagePathOrUrl);
-    const contentHash = this.sha256(buffer);
-
-    // 3. 按内容哈希去重；命中时同步回补 urlHash 映射
-    const cachedByContent = await prisma.wechatImageAsset.findUnique({
-      where: {
-        accountId_originUrlHash_assetType: {
-          accountId: account.id,
-          originUrlHash: contentHash,
-          assetType: "uploadimg",
-        },
-      },
-    });
-    if (cachedByContent) {
-      if (urlHash !== contentHash) {
-        await prisma.wechatImageAsset.upsert({
-          where: {
-            accountId_originUrlHash_assetType: {
-              accountId: account.id,
-              originUrlHash: urlHash,
-              assetType: "uploadimg",
-            },
-          },
-          update: { wechatUrl: cachedByContent.wechatUrl },
-          create: {
-            accountId: account.id,
-            originUrlHash: urlHash,
-            originUrl: imagePathOrUrl.slice(0, 500),
-            wechatUrl: cachedByContent.wechatUrl,
-            assetType: "uploadimg",
-          },
-        });
-      }
-      return cachedByContent.wechatUrl;
-    }
-
-    // 4. 上传微信正文图接口（带 40001 自动重试与 30s 超时）
-    const wechatUrl = await this.callWechat(appid, async (token) => {
+  private async uploadRawContentImage(
+    appid: string,
+    buffer: Buffer,
+    filename: string
+  ): Promise<string> {
+    return this.callWechat(appid, async (token) => {
       const form = new FormData();
       form.append("media", buffer, { filename });
       const res = await axios.post(
@@ -373,35 +187,68 @@ export class WeChatService {
       }
       return String(res.data.url);
     });
-
-    // 5. 同时写入 contentHash 与 urlHash 映射，彻底修复 urlHash 查写错位
-    const hashesToWrite =
-      urlHash === contentHash ? [contentHash] : [contentHash, urlHash];
-    for (const hash of hashesToWrite) {
-      await prisma.wechatImageAsset.upsert({
-        where: {
-          accountId_originUrlHash_assetType: {
-            accountId: account.id,
-            originUrlHash: hash,
-            assetType: "uploadimg",
-          },
-        },
-        update: { wechatUrl },
-        create: {
-          accountId: account.id,
-          originUrlHash: hash,
-          originUrl: imagePathOrUrl.slice(0, 500),
-          wechatUrl,
-          assetType: "uploadimg",
-        },
-      });
-    }
-
-    return wechatUrl;
   }
 
   /**
-   * 处理文章正文 Markdown 渲染、XSS 净化、占位符与 `<img>` 图片转链以及微信内联样式注入。
+   * 上传封面图或贴图永久素材，复用共享 image-pipeline（urlHash + contentHash 双索引去重缓存）。
+   * @param appid 目标公众号 AppID
+   * @param coverPathOrUrl 图片来源（公网 URL / Base64 / 白名单本地路径 / 已有 media_id）
+   * @returns 微信永久素材 media_id
+   */
+  public async uploadCover(appid: string, coverPathOrUrl: string): Promise<string> {
+    const account = await this.getAccount(appid);
+    return uploadAndCacheThumbAsset(account.id, coverPathOrUrl, async (buffer, filename) => {
+      console.log(
+        `[UploadCover] 正在上传微信永久素材, appid=${appid}, filename=${filename}, size=${buffer.length}`
+      );
+      return this.callWechat(appid, async (token) => {
+        const form = new FormData();
+        form.append("media", buffer, { filename });
+        const res = await axios.post(
+          `https://api.weixin.qq.com/cgi-bin/material/add_material?access_token=${token}&type=image`,
+          form,
+          {
+            headers: form.getHeaders(),
+            timeout: WECHAT_UPLOAD_TIMEOUT_MS,
+          }
+        );
+        assertWechatResponseOk("上传封面永久素材", res.data);
+        const thumbMediaId = res.data.media_id || res.data.thumb_media_id;
+        if (!thumbMediaId) {
+          throw new Error(`微信未返回永久素材 media_id: ${JSON.stringify(res.data)}`);
+        }
+        return {
+          mediaId: String(thumbMediaId),
+          url: String(res.data.url || ""),
+        };
+      });
+    });
+  }
+
+  /**
+   * 上传单张图文正文内图片到微信 CDN（复用共享 image-pipeline，支持 urlHash + contentHash 双写缓存）。
+   * @param appid 目标公众号 AppID
+   * @param imagePathOrUrl 图片来源（公网 URL / Base64 / 白名单本地路径）
+   * @returns 微信 CDN 图片 URL
+   */
+  public async uploadContentImage(appid: string, imagePathOrUrl: string): Promise<string> {
+    const account = await this.getAccount(appid);
+    const { urlMap, failed } = await transferContentImagesBatch(
+      account.id,
+      [imagePathOrUrl],
+      (buffer, filename) => this.uploadRawContentImage(appid, buffer, filename),
+      { concurrency: 1 }
+    );
+    const resolved = urlMap.get(imagePathOrUrl);
+    if (resolved) {
+      return resolved;
+    }
+    throw new Error(failed[0]?.reason || `上传正文图片失败: ${imagePathOrUrl}`);
+  }
+
+  /**
+   * 处理文章正文 Markdown 渲染、XSS 净化、占位符与 `<img>` 批量有界并发转链以及微信内联样式注入。
+   * 通过一次批量 findMany 预查缓存消除 N+1，并以并发度 4 上传未命中图片。
    * 默认策略：正文任一图片转链失败时中止并抛出清晰错误；仅在显式开启 ignoreImageErrors 时跳过。
    * @param appid 公众号 AppID
    * @param rawContent 原始 Markdown 或 HTML 正文
@@ -415,57 +262,68 @@ export class WeChatService {
     contentImages?: string[],
     ignoreImageErrors = false
   ): Promise<string> {
+    const account = await this.getAccount(appid);
     let html = simpleMarkdownToHtml(rawContent);
-    const failedImages: Array<{ src: string; reason: string }> = [];
 
+    // 1. 收集所有需要转链的占位符图片与正文 <img> 图片源
+    const placeholderHits: Array<{ index: number; src: string }> = [];
     if (contentImages && contentImages.length > 0) {
       for (let i = 0; i < contentImages.length; i++) {
-        const imgTarget = contentImages[i];
-        const placeholder1 = new RegExp(`\\{\\{image_${i + 1}\\}\\}`, "gi");
-        const placeholder2 = new RegExp(`\\[图片\\s*${i + 1}\\]`, "gi");
-
+        const placeholder1 = new RegExp(`\\{\\{image_${i + 1}\\}\\}`, "i");
+        const placeholder2 = new RegExp(`\\[图片\\s*${i + 1}\\]`, "i");
         if (placeholder1.test(html) || placeholder2.test(html)) {
-          try {
-            const wechatUrl = await this.uploadContentImage(appid, imgTarget);
-            html = html.replace(placeholder1, `<img src="${wechatUrl}" />`);
-            html = html.replace(placeholder2, `<img src="${wechatUrl}" />`);
-          } catch (err: any) {
-            const reason = err?.message || String(err);
-            failedImages.push({ src: imgTarget, reason });
-            console.warn(`[WeChatService] 占位图片转链失败: ${imgTarget} -> ${reason}`);
-          }
+          placeholderHits.push({ index: i, src: contentImages[i] });
         }
       }
     }
 
     const $ = cheerio.load(html, null, false);
     const imgEls = $("img").toArray();
+    const allSources: string[] = [
+      ...placeholderHits.map((p) => p.src),
+      ...imgEls
+        .map((el) => $(el).attr("src") || "")
+        .filter((src) => Boolean(src)),
+    ];
 
-    for (const el of imgEls) {
-      const src = $(el).attr("src");
-      if (!src) continue;
-      if (src.includes("mmbiz.qpic.cn")) continue;
+    // 2. 通过共享图片管线一次性批量查库并以有界并发（4）执行转链
+    const { urlMap, failed } = await transferContentImagesBatch(
+      account.id,
+      allSources,
+      (buffer, filename) => this.uploadRawContentImage(appid, buffer, filename),
+      { concurrency: DEFAULT_IMAGE_TRANSFER_CONCURRENCY }
+    );
 
-      try {
-        const wechatUrl = await this.uploadContentImage(appid, src);
-        $(el).attr("src", wechatUrl);
-      } catch (err: any) {
-        const reason = err?.message || String(err);
-        failedImages.push({ src, reason });
-        console.warn(`[WeChatService] 正文图片转链失败: ${src} -> ${reason}`);
-      }
-    }
-
-    if (failedImages.length > 0 && !ignoreImageErrors) {
-      const summary = failedImages
+    if (failed.length > 0 && !ignoreImageErrors) {
+      const summary = failed
         .map((item, idx) => `${idx + 1}. ${item.src.slice(0, 120)} (${item.reason})`)
         .join("; ");
       throw new Error(
-        `正文中有 ${failedImages.length} 张图片转链失败，已中止操作（如需跳过请传 ignore_image_errors: true）：${summary}`
+        `正文中有 ${failed.length} 张图片转链失败，已中止操作（如需跳过请传 ignore_image_errors: true）：${summary}`
       );
     }
 
-    return applyWechatInlineStyles($.html());
+    // 3. 回填正文 <img> 链接与占位符图片
+    for (const el of imgEls) {
+      const src = $(el).attr("src");
+      if (!src) continue;
+      const wechatUrl = urlMap.get(src);
+      if (wechatUrl) {
+        $(el).attr("src", wechatUrl);
+      }
+    }
+
+    html = $.html();
+    for (const hit of placeholderHits) {
+      const wechatUrl = urlMap.get(hit.src);
+      if (!wechatUrl) continue;
+      const placeholder1 = new RegExp(`\\{\\{image_${hit.index + 1}\\}\\}`, "gi");
+      const placeholder2 = new RegExp(`\\[图片\\s*${hit.index + 1}\\]`, "gi");
+      html = html.replace(placeholder1, `<img src="${wechatUrl}" />`);
+      html = html.replace(placeholder2, `<img src="${wechatUrl}" />`);
+    }
+
+    return applyWechatInlineStyles(html);
   }
 
   /**

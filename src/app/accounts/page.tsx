@@ -1,26 +1,39 @@
 /**
  * 文件职责：微信公众号授权管理页面（/accounts），
- * 展示脱敏后的账号与密钥配置状态，支持绑定新公众号、留空保留原密钥的编辑更新及删除。
+ * 展示脱敏后的账号与密钥配置状态、加载错误态与「重新加载」按钮，
+ * 支持绑定新公众号、留空保留原密钥的编辑更新及带 res.ok 严格校验的删除操作。
  */
 "use client";
 
 import React, { useState } from "react";
 import { useAccount, Account } from "@/context/AccountContext";
+import { useFeedback } from "@/components/FeedbackProvider";
 import {
   Plus,
   Trash2,
   CheckCircle2,
   Key,
   Shield,
-  Layers,
-  HelpCircle,
   ExternalLink,
   RefreshCw,
   Pencil,
+  AlertCircle,
 } from "lucide-react";
 
+/**
+ * 公众号授权管理页面组件。
+ * @returns 公众号管理页面 JSX
+ */
 export default function AccountsPage() {
-  const { accounts, currentAccount, setCurrentAccount, refreshAccounts } = useAccount();
+  const {
+    accounts,
+    currentAccount,
+    loading,
+    error,
+    setCurrentAccount,
+    refreshAccounts,
+  } = useAccount();
+  const { toast, confirm } = useFeedback();
 
   const [modalOpen, setModalOpen] = useState(false);
   const [name, setName] = useState("");
@@ -41,7 +54,12 @@ export default function AccountsPage() {
   const [editAccountType, setEditAccountType] = useState("service");
   const [editSaving, setEditSaving] = useState(false);
   const [editError, setEditError] = useState("");
+  const [deletingId, setDeletingId] = useState<string | null>(null);
 
+  /**
+   * 打开编辑弹窗并预填当前公众号非敏感配置。
+   * @param acc 目标公众号安全 DTO
+   */
   const openEditModal = (acc: Account) => {
     setEditId(acc.id);
     setEditAppid(acc.appid);
@@ -53,6 +71,10 @@ export default function AccountsPage() {
     setEditModalOpen(true);
   };
 
+  /**
+   * 提交公众号信息更新（appsecret 留空表示不修改原密钥）。
+   * @param e 表单提交事件
+   */
   const handleUpdateAccount = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editName.trim()) {
@@ -73,20 +95,25 @@ export default function AccountsPage() {
         }),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.success) {
-        setEditError(data.message || "更新失败");
+        setEditError(data.message || `更新失败 (HTTP ${res.status})`);
       } else {
         await refreshAccounts();
         setEditModalOpen(false);
+        toast.success("公众号配置已更新");
       }
     } catch (err: any) {
-      setEditError(`请求错误: ${err.message}`);
+      setEditError(`请求错误: ${err?.message || "网络异常"}`);
     } finally {
       setEditSaving(false);
     }
   };
 
+  /**
+   * 提交绑定新公众号配置。
+   * @param e 表单提交事件
+   */
   const handleAddAccount = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg("");
@@ -105,9 +132,9 @@ export default function AccountsPage() {
         }),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.success) {
-        setErrorMsg(data.message || "添加失败");
+        setErrorMsg(data.message || `添加失败 (HTTP ${res.status})`);
       } else {
         await refreshAccounts();
         setModalOpen(false);
@@ -115,28 +142,50 @@ export default function AccountsPage() {
         setAppid("");
         setAppsecret("");
         setOriginalId("");
+        toast.success("新公众号绑定成功");
       }
     } catch (err: any) {
-      setErrorMsg(`请求错误: ${err.message}`);
+      setErrorMsg(`请求错误: ${err?.message || "网络异常"}`);
     } finally {
       setSaving(false);
     }
   };
 
+  /**
+   * 删除指定公众号配置（带统一确认弹窗与 res.ok 严格校验）。
+   * @param id 公众号内部 ID
+   * @param accName 公众号名称
+   */
   const handleDelete = async (id: string, accName: string) => {
-    if (!confirm(`确定要移除公众号【${accName}】吗？`)) return;
+    const confirmed = await confirm({
+      title: "移除公众号配置",
+      message: `确定要移除公众号【${accName}】吗？移除后该账号在本地的关联草稿记录也将一并清理。`,
+      confirmText: "确认移除",
+      danger: true,
+    });
+    if (!confirmed) return;
+
+    setDeletingId(id);
     try {
-      await fetch(`/api/accounts/${id}`, { method: "DELETE" });
+      const res = await fetch(`/api/accounts/${id}`, { method: "DELETE" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        toast.error(`删除失败: ${data.message || `HTTP ${res.status}`}`);
+        return;
+      }
       await refreshAccounts();
+      toast.success(`公众号【${accName}】已移除`);
     } catch (e: any) {
-      alert(`删除失败: ${e.message}`);
+      toast.error(`删除失败: ${e?.message || "网络异常"}`);
+    } finally {
+      setDeletingId(null);
     }
   };
 
   return (
     <div className="max-w-5xl mx-auto">
       {/* 头部 */}
-      <div className="flex items-center justify-between pb-6 border-b border-gray-200 mb-8">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-6 border-b border-gray-200 mb-8">
         <div>
           <h1 className="text-2xl font-bold text-gray-900">公众号授权管理</h1>
           <p className="text-xs text-gray-500 mt-1">
@@ -145,22 +194,39 @@ export default function AccountsPage() {
         </div>
 
         <button
+          type="button"
           onClick={() => setModalOpen(true)}
-          className="inline-flex items-center gap-2 px-4 py-2 bg-emerald-600 rounded-xl text-sm font-medium text-white hover:bg-emerald-700 transition-colors shadow-sm"
+          className="inline-flex items-center gap-2 px-4 py-2 bg-emerald-600 rounded-xl text-sm font-medium text-white hover:bg-emerald-700 transition-colors shadow-sm self-start sm:self-auto"
         >
           <Plus className="w-4 h-4" /> 绑定新公众号
         </button>
       </div>
 
-      {/* 公众号卡片列表 */}
-      {accounts.length === 0 ? (
-        <div className="bg-white rounded-2xl border border-dashed border-gray-300 p-16 text-center">
+      {/* 公众号卡片列表 / 加载态 / 错误态 */}
+      {loading ? (
+        <div className="p-16 text-center text-gray-400 text-sm">正在加载公众号列表...</div>
+      ) : error ? (
+        <div className="bg-white rounded-2xl border border-red-200 p-12 text-center mb-10">
+          <AlertCircle className="w-10 h-10 text-red-500 mx-auto mb-3" />
+          <h3 className="text-base font-semibold text-gray-800 mb-1">加载公众号列表失败</h3>
+          <p className="text-xs text-red-600 mb-5 max-w-md mx-auto">{error}</p>
+          <button
+            type="button"
+            onClick={() => void refreshAccounts()}
+            className="inline-flex items-center gap-1.5 px-4 py-2 bg-emerald-600 text-white rounded-xl text-xs font-medium hover:bg-emerald-700"
+          >
+            <RefreshCw className="w-3.5 h-3.5" /> 重新加载
+          </button>
+        </div>
+      ) : accounts.length === 0 ? (
+        <div className="bg-white rounded-2xl border border-dashed border-gray-300 p-16 text-center mb-12">
           <Key className="w-12 h-12 text-gray-300 mx-auto mb-3" />
           <h3 className="text-base font-semibold text-gray-700 mb-1">尚未添加任何公众号</h3>
           <p className="text-xs text-gray-400 mb-5 max-w-sm mx-auto">
             通过填写微信公众平台的 AppID 与 AppSecret，即可将公众号接入本系统进行自动化管理与推流。
           </p>
           <button
+            type="button"
             onClick={() => setModalOpen(true)}
             className="inline-flex items-center gap-1.5 px-4 py-2 bg-emerald-600 text-white rounded-lg text-xs font-medium hover:bg-emerald-700"
           >
@@ -198,6 +264,7 @@ export default function AccountsPage() {
 
                   <div className="flex items-center gap-1">
                     <button
+                      type="button"
                       onClick={() => openEditModal(acc)}
                       className="text-gray-400 hover:text-emerald-600 p-1.5 rounded-lg hover:bg-emerald-50 transition-colors"
                       title="修改公众号名称与配置"
@@ -205,8 +272,10 @@ export default function AccountsPage() {
                       <Pencil className="w-4 h-4" />
                     </button>
                     <button
+                      type="button"
+                      disabled={deletingId === acc.id}
                       onClick={() => handleDelete(acc.id, acc.name)}
-                      className="text-gray-400 hover:text-red-500 p-1.5 rounded-lg hover:bg-red-50 transition-colors"
+                      className="text-gray-400 hover:text-red-500 p-1.5 rounded-lg hover:bg-red-50 transition-colors disabled:opacity-40"
                       title="移除公众号"
                     >
                       <Trash2 className="w-4 h-4" />
@@ -227,13 +296,19 @@ export default function AccountsPage() {
                   </div>
                   <div className="flex justify-between">
                     <span className="text-gray-400">密钥状态:</span>
-                    <span className={acc.hasAppsecret ? "text-emerald-700 font-semibold" : "text-amber-600"}>
+                    <span
+                      className={
+                        acc.hasAppsecret ? "text-emerald-700 font-semibold" : "text-amber-600"
+                      }
+                    >
                       {acc.hasAppsecret ? "已安全配置 (已脱敏)" : "未配置"}
                     </span>
                   </div>
                   <div className="flex justify-between">
                     <span className="text-gray-400">文章总数:</span>
-                    <span className="text-gray-700 font-semibold">{acc._count?.articles ?? 0} 篇</span>
+                    <span className="text-gray-700 font-semibold">
+                      {acc._count?.articles ?? 0} 篇
+                    </span>
                   </div>
                 </div>
 
@@ -244,7 +319,11 @@ export default function AccountsPage() {
                     </span>
                   ) : (
                     <button
-                      onClick={() => setCurrentAccount(acc)}
+                      type="button"
+                      onClick={() => {
+                        setCurrentAccount(acc);
+                        toast.info(`已切换至公众号【${acc.name}】`);
+                      }}
                       className="px-3.5 py-1.5 rounded-lg border border-gray-200 text-xs font-medium text-gray-700 hover:bg-gray-50 transition-colors"
                     >
                       切换到此账号
@@ -273,7 +352,8 @@ export default function AccountsPage() {
             >
               微信公众平台 <ExternalLink className="w-3 h-3" />
             </a>{" "}
-            - 设置与开发 - 基本配置中，将部署本系统的服务器<strong>出口 IP 添加到“IP 白名单”</strong>中，否则调用接口会报错 40164。
+            - 设置与开发 - 基本配置中，将部署本系统的服务器
+            <strong>出口 IP 添加到“IP 白名单”</strong>中，否则调用接口会报错 40164。
           </li>
           <li>
             后续支持一键升级至开放平台第三方扫码授权模式，届时无需在每个公众号后台配置 IP 白名单。
@@ -284,11 +364,9 @@ export default function AccountsPage() {
       {/* 弹窗：添加公众号 */}
       {modalOpen && (
         <div className="fixed inset-0 bg-black/40 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl relative animate-in fade-in duration-200">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl relative">
             <h2 className="text-lg font-bold text-gray-900 mb-1">绑定新微信公众号</h2>
-            <p className="text-xs text-gray-500 mb-5">
-              填写公众号基本配置以开通接口推送能力
-            </p>
+            <p className="text-xs text-gray-500 mb-5">填写公众号基本配置以开通接口推送能力</p>
 
             {errorMsg && (
               <div className="mb-4 p-3 bg-red-50 border border-red-200 text-red-600 text-xs rounded-lg">
@@ -341,9 +419,7 @@ export default function AccountsPage() {
 
               <div className="grid grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-medium text-gray-700 mb-1">
-                    账号类型
-                  </label>
+                  <label className="block text-xs font-medium text-gray-700 mb-1">账号类型</label>
                   <select
                     value={accountType}
                     onChange={(e) => setAccountType(e.target.value)}
@@ -389,14 +465,12 @@ export default function AccountsPage() {
         </div>
       )}
 
-      {/* 弹窗：编辑/修改公众号信息（支持改名） */}
+      {/* 弹窗：编辑/修改公众号信息 */}
       {editModalOpen && (
         <div className="fixed inset-0 bg-black/40 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl relative animate-in fade-in duration-200">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl relative">
             <h2 className="text-lg font-bold text-gray-900 mb-1">修改公众号配置</h2>
-            <p className="text-xs text-gray-500 mb-5">
-              可修改公众号显示名称、账号类型及密钥等配置
-            </p>
+            <p className="text-xs text-gray-500 mb-5">可修改公众号显示名称、账号类型及密钥等配置</p>
 
             {editError && (
               <div className="mb-4 p-3 bg-red-50 border border-red-200 text-red-600 text-xs rounded-lg">
@@ -446,9 +520,7 @@ export default function AccountsPage() {
 
               <div className="grid grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-medium text-gray-700 mb-1">
-                    账号类型
-                  </label>
+                  <label className="block text-xs font-medium text-gray-700 mb-1">账号类型</label>
                   <select
                     value={editAccountType}
                     onChange={(e) => setEditAccountType(e.target.value)}
@@ -460,9 +532,7 @@ export default function AccountsPage() {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-gray-700 mb-1">
-                    原始 ID
-                  </label>
+                  <label className="block text-xs font-medium text-gray-700 mb-1">原始 ID</label>
                   <input
                     type="text"
                     value={editOriginalId}

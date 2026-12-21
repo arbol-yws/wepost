@@ -375,9 +375,11 @@ export function resolveSafeLocalImagePath(inputPath: string, baseDir?: string): 
     ? realBaseDir
     : `${realBaseDir}${path.sep}`;
 
-  // 支持前端/上传接口返回的 `/uploads/<filename>` 逻辑前缀
+  // 支持前端/上传接口返回的 `/uploads/<filename>` 与 `/api/uploads/<filename>` 逻辑前缀
   let normalizedInput = inputPath.trim();
-  if (normalizedInput.startsWith("/uploads/")) {
+  if (normalizedInput.startsWith("/api/uploads/")) {
+    normalizedInput = normalizedInput.slice("/api/uploads/".length);
+  } else if (normalizedInput.startsWith("/uploads/")) {
     normalizedInput = normalizedInput.slice("/uploads/".length);
   }
 

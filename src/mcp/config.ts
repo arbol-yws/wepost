@@ -76,6 +76,52 @@ export function parseCorsOrigins(raw?: string | null): string[] {
 }
 
 /**
+ * 提取 MCP HTTP 请求中的鉴权密钥：默认仅允许请求头（Authorization / X-API-Key / api-key / apikey）；
+ * 仅当显式设置环境变量 MCP_ALLOW_QUERY_AUTH=true 时临时兼容 URL Query 参数并记录废弃告警（绝不输出密钥明文）。
+ * @param req 包含 headers / query / path 的请求摘要对象
+ * @returns 提取到的密钥字符串，未提供则返回 undefined
+ */
+export function extractMcpAuthKey(req: {
+  /** HTTP 请求头字典 */
+  headers: Record<string, string | string[] | undefined>;
+  /** HTTP 查询参数字典 */
+  query?: Record<string, unknown>;
+  /** 请求路径（用于脱敏告警日志） */
+  path?: string;
+}): string | undefined {
+  const pickHeader = (name: string): string | undefined => {
+    const val = req.headers[name];
+    return Array.isArray(val) ? val[0] : val;
+  };
+
+  const authHeader =
+    pickHeader("authorization") ||
+    pickHeader("x-api-key") ||
+    pickHeader("api-key") ||
+    pickHeader("apikey");
+
+  if (authHeader) {
+    return authHeader;
+  }
+
+  if (process.env.MCP_ALLOW_QUERY_AUTH === "true") {
+    const queryKey =
+      (req.query?.apiKey as string | undefined) ||
+      (req.query?.api_key as string | undefined) ||
+      (req.query?.key as string | undefined) ||
+      (req.query?.token as string | undefined);
+    if (queryKey) {
+      console.warn(
+        `[MCP Auth][Deprecation] 检测到 URL Query 方式传递密钥 (path=${req.path || "/"})，当前由 MCP_ALLOW_QUERY_AUTH=true 临时兼容，请尽快迁移至 Authorization/X-API-Key 请求头`
+      );
+      return queryKey;
+    }
+  }
+
+  return undefined;
+}
+
+/**
  * MCP 服务单例配置管理器。
  */
 export class ConfigManager {

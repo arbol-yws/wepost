@@ -118,6 +118,7 @@ export async function POST(request: Request) {
       data: {
         filename,
         relativePath: `/uploads/${filename}`,
+        previewUrl: `/api/uploads/${filename}`,
         mime: detected.mime,
         size: buffer.length,
       },

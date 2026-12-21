@@ -10,7 +10,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
 import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
 import { prisma } from "../lib/prisma";
-import { ConfigManager, maskApiKey } from "./config";
+import { ConfigManager, extractMcpAuthKey, maskApiKey } from "./config";
 import { registerMcpTools } from "./tools";
 
 const configManager = ConfigManager.getInstance();
@@ -103,20 +103,15 @@ app.get(["/health", "/"], (_req: Request, res: Response) => {
 });
 
 /**
- * API Key 鉴权中间件：仅接受请求头传递密钥（Authorization / X-API-Key / api-key / apikey），
- * 已彻底移除不安全的 URL Query 参数传密钥通道。
+ * API Key 鉴权中间件：默认仅接受请求头传递密钥，可通过 MCP_ALLOW_QUERY_AUTH=true 临时开启兼容过渡。
  * @param req Express 请求对象
  * @param res Express 响应对象
  * @param next 下一步中间件回调
  */
 const authMiddleware = (req: Request, res: Response, next: NextFunction) => {
-  const authHeader =
-    (req.headers["authorization"] as string | undefined) ||
-    (req.headers["x-api-key"] as string | undefined) ||
-    (req.headers["api-key"] as string | undefined) ||
-    (req.headers["apikey"] as string | undefined);
+  const providedKey = extractMcpAuthKey(req);
 
-  if (!configManager.validateApiKey(authHeader)) {
+  if (!configManager.validateApiKey(providedKey)) {
     console.warn(
       `[MCP Auth] 鉴权失败: IP=${req.ip || req.socket.remoteAddress}, path=${req.path}`
     );
