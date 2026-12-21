@@ -1,3 +1,6 @@
+/**
+ * 文件职责：管理后台左侧导航栏组件，提供多公众号切换器、页面导航菜单与安全退出登录操作。
+ */
 "use client";
 
 import Link from "next/link";
@@ -162,7 +165,7 @@ export function Sidebar() {
 
       {/* 底部信息 */}
       <div className="p-4 border-t border-gray-100 text-xs text-gray-400 flex items-center justify-between">
-        <span>SQLite 本地存储</span>
+        <span>PostgreSQL 存储</span>
         <span className="flex items-center gap-1 text-emerald-600 font-medium">
           <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
           运行正常

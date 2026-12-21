@@ -1,3 +1,7 @@
+/**
+ * 文件职责：微信公众号授权管理页面（/accounts），
+ * 展示脱敏后的账号与密钥配置状态，支持绑定新公众号、留空保留原密钥的编辑更新及删除。
+ */
 "use client";
 
 import React, { useState } from "react";
@@ -219,6 +223,12 @@ export default function AccountsPage() {
                     <span className="text-gray-400">授权模式:</span>
                     <span className="text-gray-700">
                       {acc.authType === "direct" ? "开发者凭据 (AppSecret)" : "第三方开放平台"}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-gray-400">密钥状态:</span>
+                    <span className={acc.hasAppsecret ? "text-emerald-700 font-semibold" : "text-amber-600"}>
+                      {acc.hasAppsecret ? "已安全配置 (已脱敏)" : "未配置"}
                     </span>
                   </div>
                   <div className="flex justify-between">

@@ -1,3 +1,8 @@
+/**
+ * 文件职责：撰写并推送图文页面（/compose），
+ * 首次保存草稿后记录 draftId，后续再次保存或推送失败重试自动复用 PUT /api/articles/${draftId}，
+ * 避免重复新建冗余本地草稿。
+ */
 "use client";
 
 import React, { useState } from "react";
@@ -9,15 +14,18 @@ import {
   ArrowLeft,
   Sparkles,
   Image as ImageIcon,
-  CheckCircle,
-  HelpCircle,
 } from "lucide-react";
 import Link from "next/link";
 
+/**
+ * 图文撰写与推送页面组件。
+ * @returns 撰写页面 JSX
+ */
 export default function ComposePage() {
   const router = useRouter();
   const { currentAccount } = useAccount();
 
+  const [draftId, setDraftId] = useState<string | null>(null);
   const [title, setTitle] = useState("");
   const [author, setAuthor] = useState("");
   const [digest, setDigest] = useState("");
@@ -38,7 +46,50 @@ export default function ComposePage() {
   const [onlyFansCanComment, setOnlyFansCanComment] = useState(false);
   const [submitting, setSubmitting] = useState<string | null>(null);
 
-  // 保存为本地草稿
+  /**
+   * 持久化草稿：首次保存走 POST /api/articles 并记录 draftId，后续保存/重试走 PUT /api/articles/${draftId}。
+   * @returns 已保存的本地文章 ID
+   */
+  const upsertLocalDraft = async (): Promise<string> => {
+    if (!currentAccount) {
+      throw new Error("请先选择公众号！");
+    }
+    const payload = {
+      accountId: currentAccount.id,
+      title,
+      author,
+      digest,
+      coverImageUrl: coverImageUrl || null,
+      contentSourceUrl: contentSourceUrl || null,
+      contentHtml,
+      needOpenComment: needOpenComment ? 1 : 0,
+      onlyFansCanComment: onlyFansCanComment ? 1 : 0,
+    };
+
+    const targetUrl = draftId ? `/api/articles/${draftId}` : "/api/articles";
+    const method = draftId ? "PUT" : "POST";
+
+    const res = await fetch(targetUrl, {
+      method,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      throw new Error(data.message || "保存草稿失败");
+    }
+
+    const savedId = String(data.data.id);
+    if (!draftId) {
+      setDraftId(savedId);
+    }
+    return savedId;
+  };
+
+  /**
+   * 保存为本地草稿并返回草稿箱。
+   */
   const handleSaveLocal = async () => {
     if (!currentAccount) {
       alert("请先选择公众号！");
@@ -51,37 +102,19 @@ export default function ComposePage() {
 
     setSubmitting("local");
     try {
-      const res = await fetch("/api/articles", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          accountId: currentAccount.id,
-          title,
-          author,
-          digest,
-          coverImageUrl: coverImageUrl || null,
-          contentSourceUrl: contentSourceUrl || null,
-          contentHtml,
-          needOpenComment: needOpenComment ? 1 : 0,
-          onlyFansCanComment: onlyFansCanComment ? 1 : 0,
-        }),
-      });
-
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        alert(`保存失败: ${data.message}`);
-      } else {
-        alert("已保存为本地草稿！");
-        router.push("/");
-      }
+      await upsertLocalDraft();
+      alert("已保存为本地草稿！");
+      router.push("/");
     } catch (e: any) {
-      alert(`保存异常: ${e.message}`);
+      alert(`保存失败: ${e.message}`);
     } finally {
       setSubmitting(null);
     }
   };
 
-  // 直接推送到微信草稿箱
+  /**
+   * 保存/更新本地草稿并推送至微信官方草稿箱；若推送失败可原地修改后点击重试，不再产生重复草稿。
+   */
   const handlePushToWechat = async () => {
     if (!currentAccount) {
       alert("请先选择公众号！");
@@ -94,39 +127,15 @@ export default function ComposePage() {
 
     setSubmitting("push");
     try {
-      // 1. 先保存文章
-      const saveRes = await fetch("/api/articles", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          accountId: currentAccount.id,
-          title,
-          author,
-          digest,
-          coverImageUrl: coverImageUrl || null,
-          contentSourceUrl: contentSourceUrl || null,
-          contentHtml,
-          needOpenComment: needOpenComment ? 1 : 0,
-          onlyFansCanComment: onlyFansCanComment ? 1 : 0,
-        }),
-      });
+      const articleId = await upsertLocalDraft();
 
-      const saveData = await saveRes.json();
-      if (!saveRes.ok || !saveData.success) {
-        alert(`保存草稿失败: ${saveData.message}`);
-        return;
-      }
-
-      const articleId = saveData.data.id;
-
-      // 2. 调用微信推送接口
       const pushRes = await fetch(`/api/articles/${articleId}/push`, {
         method: "POST",
       });
       const pushData = await pushRes.json();
 
       if (!pushRes.ok || !pushData.success) {
-        alert(`推送到草稿箱失败: ${pushData.message}`);
+        alert(`推送到草稿箱失败（已保存本地草稿，可直接修改后重试）: ${pushData.message}`);
       } else {
         alert("🎉 成功推送到微信公众平台草稿箱！微信 media_id: " + pushData.data.mediaId);
         router.push("/");
@@ -156,6 +165,9 @@ export default function ComposePage() {
               <span className="font-semibold text-emerald-600 ml-1">
                 {currentAccount ? currentAccount.name : "未选择公众号"}
               </span>
+              {draftId && (
+                <span className="ml-2 text-gray-400">(已自动关联草稿 ID: {draftId.slice(0, 8)}...)</span>
+              )}
             </p>
           </div>
         </div>
@@ -240,7 +252,6 @@ export default function ComposePage() {
             </div>
           </div>
 
-          {/* 正文输入与实时预览 */}
           <div className="bg-white rounded-xl border border-gray-200 p-6 shadow-sm">
             <div className="flex items-center justify-between mb-3">
               <label className="text-xs font-semibold text-gray-700">
@@ -261,7 +272,6 @@ export default function ComposePage() {
 
         {/* 右侧设置面板 */}
         <div className="space-y-6">
-          {/* 封面图设置 */}
           <div className="bg-white rounded-xl border border-gray-200 p-6 shadow-sm">
             <h3 className="text-sm font-semibold text-gray-900 mb-3 flex items-center gap-1.5">
               <ImageIcon className="w-4 h-4 text-emerald-600" />
@@ -293,7 +303,6 @@ export default function ComposePage() {
             )}
           </div>
 
-          {/* 微信互动配置 */}
           <div className="bg-white rounded-xl border border-gray-200 p-6 shadow-sm space-y-4">
             <h3 className="text-sm font-semibold text-gray-900">公众号功能设置</h3>
 
@@ -318,7 +327,6 @@ export default function ComposePage() {
             </label>
           </div>
 
-          {/* 自动处理特性说明卡片 */}
           <div className="bg-emerald-50/70 border border-emerald-100 rounded-xl p-5 text-xs text-emerald-900 leading-relaxed">
             <div className="font-semibold mb-2 flex items-center gap-1.5 text-emerald-800">
               <Sparkles className="w-4 h-4" /> 微信自动化发布机制

@@ -1,9 +1,14 @@
+/**
+ * 文件职责：草稿箱管理首页（/），支持按类型筛选、300ms 防抖与 AbortController 搜索、
+ * 复用共享分页组件以及从微信拉取全量同步并透出失败/部分失败提示。
+ */
 "use client";
 
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import Link from "next/link";
 import { useAccount } from "@/context/AccountContext";
 import { ArticleCard, ArticleItem } from "@/components/ArticleCard";
+import { Pagination } from "@/components/Pagination";
 import {
   FileText,
   RefreshCw,
@@ -11,18 +16,21 @@ import {
   Search,
   AlertCircle,
   Sparkles,
-  ChevronLeft,
-  ChevronRight,
   Layers,
   Image as ImageIcon,
 } from "lucide-react";
 
+/**
+ * 草稿箱首页视图组件。
+ * @returns 草稿箱页面 JSX
+ */
 export default function DraftsPage() {
   const { currentAccount, loading: accountLoading } = useAccount();
   const [articles, setArticles] = useState<ArticleItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [syncing, setSyncing] = useState(false);
-  const [search, setSearch] = useState("");
+  const [searchInput, setSearchInput] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [filterType, setFilterType] = useState<"all" | "news" | "newspic">("all");
   const [page, setPage] = useState(1);
   const pageSize = 6;
@@ -31,9 +39,32 @@ export default function DraftsPage() {
     totalPages: 1,
     hasMore: false,
   });
+  const abortRef = useRef<AbortController | null>(null);
 
+  // 搜索输入 300ms 防抖，并同步重置页码到第 1 页
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(searchInput.trim());
+      setPage(1);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [searchInput]);
+
+  // 切换公众号时重置页码到第 1 页
+  useEffect(() => {
+    setPage(1);
+  }, [currentAccount?.id]);
+
+  /**
+   * 按当前账号、筛选条件、防抖关键词与页码加载草稿列表（带 AbortController 防乱序覆盖）。
+   */
   const fetchDrafts = useCallback(async () => {
     if (!currentAccount) return;
+
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     setLoading(true);
     try {
       const url = new URL("/api/articles", window.location.origin);
@@ -42,11 +73,13 @@ export default function DraftsPage() {
       if (filterType !== "all") {
         url.searchParams.set("type", filterType);
       }
-      if (search) url.searchParams.set("search", search);
+      if (debouncedSearch) {
+        url.searchParams.set("search", debouncedSearch);
+      }
       url.searchParams.set("page", String(page));
       url.searchParams.set("pageSize", String(pageSize));
 
-      const res = await fetch(url.toString());
+      const res = await fetch(url.toString(), { signal: controller.signal });
       const data = await res.json();
       if (data.success) {
         setArticles(data.data);
@@ -58,28 +91,41 @@ export default function DraftsPage() {
           });
         }
       }
-    } catch (e) {
-      console.error("加载草稿失败", e);
+    } catch (e: any) {
+      if (e?.name !== "AbortError") {
+        console.error("加载草稿失败", e);
+      }
     } finally {
-      setLoading(false);
+      if (abortRef.current === controller) {
+        setLoading(false);
+      }
     }
-  }, [currentAccount, search, filterType, page]);
+  }, [currentAccount, debouncedSearch, filterType, page]);
 
   useEffect(() => {
     if (currentAccount) {
-      fetchDrafts();
+      void fetchDrafts();
     } else {
       setArticles([]);
+      setPagination({ total: 0, totalPages: 1, hasMore: false });
     }
+    return () => {
+      abortRef.current?.abort();
+    };
   }, [currentAccount, fetchDrafts]);
 
-  // 切换筛选类型时重置到第一页
+  /**
+   * 切换类型筛选标签并重置回第 1 页。
+   * @param type 目标类型（all | news | newspic）
+   */
   const handleFilterChange = (type: "all" | "news" | "newspic") => {
     setFilterType(type);
     setPage(1);
   };
 
-  // 从微信拉取同步
+  /**
+   * 触发从微信同步草稿箱与已发布列表，真实提示完整错误或部分失败详情。
+   */
   const handleSyncFromWechat = async () => {
     if (!currentAccount) return;
     setSyncing(true);
@@ -89,10 +135,10 @@ export default function DraftsPage() {
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
-        alert(`同步失败: ${data.message}`);
+        alert(`同步失败: ${data.message || "微信接口返回错误"}`);
       } else {
         alert(data.message || "同步完成！");
-        fetchDrafts();
+        await fetchDrafts();
       }
     } catch (e: any) {
       alert(`网络或接口错误: ${e.message}`);
@@ -162,7 +208,6 @@ export default function DraftsPage() {
 
       {/* 搜索与类型快捷筛选 */}
       <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4 mb-6">
-        {/* 快捷筛选 Tab: 全部 / 文章 / 贴图 */}
         <div className="inline-flex p-1 bg-gray-100 rounded-xl gap-1 text-xs font-medium text-gray-600 self-start">
           <button
             onClick={() => handleFilterChange("all")}
@@ -196,16 +241,12 @@ export default function DraftsPage() {
           </button>
         </div>
 
-        {/* 搜索框 */}
         <div className="relative flex-1 max-w-md">
           <Search className="w-4 h-4 text-gray-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
           <input
             type="text"
-            value={search}
-            onChange={(e) => {
-              setSearch(e.target.value);
-              setPage(1);
-            }}
+            value={searchInput}
+            onChange={(e) => setSearchInput(e.target.value)}
             placeholder="搜索草稿标题、摘要或作者..."
             className="w-full pl-10 pr-4 py-2 bg-white border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 transition-all shadow-sm"
           />
@@ -248,68 +289,15 @@ export default function DraftsPage() {
             ))}
           </div>
 
-          {/* 分页控制条 (每页 6 篇) */}
-          {pagination.total > 0 && (
-            <div className="mt-8 flex flex-col sm:flex-row items-center justify-between gap-4 p-4 bg-white border border-gray-200 rounded-2xl shadow-sm">
-              <span className="text-xs text-gray-500">
-                第 <span className="font-semibold text-gray-800">{page}</span> /{" "}
-                <span className="font-semibold text-gray-800">{pagination.totalPages}</span> 页 (共{" "}
-                <span className="font-semibold text-gray-800">{pagination.total}</span> 篇草稿，每页 6 篇)
-              </span>
-
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => setPage((p) => Math.max(1, p - 1))}
-                  disabled={page <= 1 || loading}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 border border-gray-200 rounded-xl text-xs font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-                >
-                  <ChevronLeft className="w-3.5 h-3.5" /> 上一页
-                </button>
-
-                <div className="flex items-center gap-1 px-1">
-                  {Array.from({ length: pagination.totalPages }).map((_, idx) => {
-                    const pNum = idx + 1;
-                    // 最多显示前后邻近的页码
-                    if (
-                      pNum === 1 ||
-                      pNum === pagination.totalPages ||
-                      Math.abs(pNum - page) <= 1
-                    ) {
-                      return (
-                        <button
-                          key={pNum}
-                          onClick={() => setPage(pNum)}
-                          className={`w-7 h-7 rounded-lg text-xs font-medium transition-colors ${
-                            page === pNum
-                              ? "bg-emerald-600 text-white"
-                              : "text-gray-600 hover:bg-gray-100"
-                          }`}
-                        >
-                          {pNum}
-                        </button>
-                      );
-                    }
-                    if (pNum === page - 2 || pNum === page + 2) {
-                      return (
-                        <span key={pNum} className="text-xs text-gray-400 px-0.5">
-                          ...
-                        </span>
-                      );
-                    }
-                    return null;
-                  })}
-                </div>
-
-                <button
-                  onClick={() => setPage((p) => Math.min(pagination.totalPages, p + 1))}
-                  disabled={page >= pagination.totalPages || loading}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 border border-gray-200 rounded-xl text-xs font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-                >
-                  下一页 <ChevronRight className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-          )}
+          <Pagination
+            page={page}
+            totalPages={pagination.totalPages}
+            total={pagination.total}
+            pageSize={pageSize}
+            loading={loading}
+            unitLabel="篇草稿"
+            onPageChange={setPage}
+          />
         </>
       )}
     </div>

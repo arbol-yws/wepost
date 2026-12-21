@@ -1,16 +1,38 @@
+/**
+ * 文件职责：微信公众号草稿箱 MCP HTTP 服务端入口（支持 Streamable HTTP 与 HTTP+SSE 双协议），
+ * 提供 Header-only API Key 鉴权、脱敏启动日志、按环境变量可控的 CORS 策略、
+ * 初始化失败会话清理，以及 SIGINT/SIGTERM 优雅停机（关闭 HTTP、MCP 会话与 Prisma 连接）。
+ */
 import { randomUUID } from "crypto";
-// @ts-ignore
-import express from "express";
+import express, { Request, Response, NextFunction } from "express";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
 import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
-import { ConfigManager } from "./config";
+import { prisma } from "../lib/prisma";
+import { ConfigManager, maskApiKey } from "./config";
 import { registerMcpTools } from "./tools";
 
 const configManager = ConfigManager.getInstance();
+configManager.assertProductionSecurity();
 const config = configManager.getConfig();
 
+/**
+ * 活跃 MCP 传输会话元数据。
+ */
+interface ActiveSession {
+  /** 当前会话绑定的传输层实例（Streamable HTTP 或 SSE） */
+  transport: StreamableHTTPServerTransport | SSEServerTransport;
+  /** 当前挂起的活跃 HTTP 响应流数量 */
+  open: number;
+  /** 最近一次活跃时间戳（UTC 毫秒） */
+  lastActive: number;
+}
+
+/**
+ * 创建并注册全部微信工具的 MCP Server 实例。
+ * @returns 已挂载工具处理器的 MCP Server
+ */
 function createMcpServer(): Server {
   const server = new Server(
     {
@@ -29,16 +51,32 @@ function createMcpServer(): Server {
   return server;
 }
 
-// 创建 Express 应用，设置 body parser 上限为 10MB
-const app: any = express();
+const app = express();
 app.use(express.json({ limit: "10mb" }));
 app.use(express.urlencoded({ limit: "10mb", extended: true }));
 
-// 全局 CORS 支持
-app.use((req: any, res: any, next: any) => {
-  res.header("Access-Control-Allow-Origin", "*");
+/**
+ * 根据 MCP_CORS_ORIGIN 环境变量执行受控 CORS 响应头设置，默认不再无条件放行 `*`。
+ * @param req Express 请求对象
+ * @param res Express 响应对象
+ * @param next 下一步中间件回调
+ */
+app.use((req: Request, res: Response, next: NextFunction) => {
+  const requestOrigin = req.headers.origin;
+  const allowedOrigins = config.corsOrigins;
+
+  if (allowedOrigins.includes("*")) {
+    res.header("Access-Control-Allow-Origin", "*");
+  } else if (requestOrigin && allowedOrigins.includes(requestOrigin)) {
+    res.header("Access-Control-Allow-Origin", requestOrigin);
+    res.header("Vary", "Origin");
+  }
+
   res.header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
-  res.header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-API-Key, mcp-session-id, last-event-id");
+  res.header(
+    "Access-Control-Allow-Headers",
+    "Content-Type, Authorization, X-API-Key, mcp-session-id, last-event-id"
+  );
 
   if (req.method === "OPTIONS") {
     res.sendStatus(204);
@@ -47,11 +85,10 @@ app.use((req: any, res: any, next: any) => {
   next();
 });
 
-// 健康检测端点
-app.get(["/health", "/"], async (req: any, res: any) => {
-  const wechat = (await import("./wechat")).WeChatService.getInstance();
-  const accounts = await wechat.listConfiguredAccounts();
-
+/**
+ * 精简健康检测端点（GET /health 与 GET /），不暴露任何公众号名称、AppID 或敏感配置。
+ */
+app.get(["/health", "/"], (_req: Request, res: Response) => {
   res.json({
     status: "ok",
     service: "WeChat Draft Box MCP Server",
@@ -62,64 +99,58 @@ app.get(["/health", "/"], async (req: any, res: any) => {
       sse: "/sse",
       messages: "/message",
     },
-    configuredAccounts: accounts.map((a: any) => ({
-      name: a.name || a.appid,
-      appid: a.appid,
-      accountType: a.accountType || "service",
-      authStatus: a.authStatus || "active",
-    })),
   });
 });
 
-// API Key 鉴权中间件 (支持多种 Header 与 Query 参数格式)
-const authMiddleware = (req: any, res: any, next: any) => {
+/**
+ * API Key 鉴权中间件：仅接受请求头传递密钥（Authorization / X-API-Key / api-key / apikey），
+ * 已彻底移除不安全的 URL Query 参数传密钥通道。
+ * @param req Express 请求对象
+ * @param res Express 响应对象
+ * @param next 下一步中间件回调
+ */
+const authMiddleware = (req: Request, res: Response, next: NextFunction) => {
   const authHeader =
-    (req.headers["authorization"] as string) ||
-    (req.headers["x-api-key"] as string) ||
-    (req.headers["api-key"] as string) ||
-    (req.headers["apikey"] as string) ||
-    (req.headers["token"] as string);
+    (req.headers["authorization"] as string | undefined) ||
+    (req.headers["x-api-key"] as string | undefined) ||
+    (req.headers["api-key"] as string | undefined) ||
+    (req.headers["apikey"] as string | undefined);
 
-  const queryApiKey =
-    (req.query.apiKey as string) ||
-    (req.query.api_key as string) ||
-    (req.query.key as string) ||
-    (req.query.token as string);
-
-  const providedKey = authHeader || queryApiKey;
-
-  if (!configManager.validateApiKey(providedKey)) {
-    console.warn(`[MCP Auth] 鉴权失败: IP=${req.ip || req.socket.remoteAddress}, path=${req.path}`);
+  if (!configManager.validateApiKey(authHeader)) {
+    console.warn(
+      `[MCP Auth] 鉴权失败: IP=${req.ip || req.socket.remoteAddress}, path=${req.path}`
+    );
     res.status(401).json({
+      code: "unauthorized",
       error: "Unauthorized",
-      message: "无效或缺失 API Key。请在请求头设置 Authorization: Bearer <key> 或 X-API-Key: <key>",
+      message:
+        "无效或缺失 API Key。请在请求头设置 Authorization: Bearer <key> 或 X-API-Key: <key>",
     });
     return;
   }
   next();
 };
 
-interface ActiveSession {
-  transport: StreamableHTTPServerTransport | SSEServerTransport;
-  open: number;
-  lastActive: number;
-}
-
 const sessions = new Map<string, ActiveSession>();
 const IDLE_MS = 30 * 60 * 1000;
 const MAX_SESSIONS = 1000;
 
-const trackResponse = (session: ActiveSession, res: any) => {
+/**
+ * 跟踪单次 HTTP 响应流的生命周期，用于判定会话闲置回收。
+ * @param session 活跃会话对象
+ * @param res Express 响应对象
+ */
+const trackResponse = (session: ActiveSession, res: Response) => {
   if (!res.socket || res.destroyed) return;
   session.open++;
   res.on("close", () => {
-    session.open--;
+    session.open = Math.max(0, session.open - 1);
     session.lastActive = Date.now();
   });
 };
 
-// 定期清理闲置会话
-setInterval(() => {
+// 定期清理长时间无活动的闲置会话
+const cleanupTimer = setInterval(() => {
   const cutoff = Date.now() - IDLE_MS;
   for (const [id, session] of Array.from(sessions.entries())) {
     if (session.open === 0 && session.lastActive < cutoff) {
@@ -127,14 +158,14 @@ setInterval(() => {
       sessions.delete(id);
     }
   }
-}, 60000).unref();
+}, 60_000);
+cleanupTimer.unref();
 
 // =============================================================================
-// 1. STREAMABLE HTTP TRANSPORT (最新官方标准推荐协议)
-//    端点: /mcp (支持 POST / GET / DELETE)
+// 1. STREAMABLE HTTP TRANSPORT (端点: /mcp, 支持 POST / GET / DELETE)
 // =============================================================================
-
-app.all("/mcp", authMiddleware, async (req: any, res: any) => {
+app.all("/mcp", authMiddleware, async (req: Request, res: Response) => {
+  let newlyCreatedTransport: StreamableHTTPServerTransport | null = null;
   try {
     const sessionId = req.headers["mcp-session-id"] as string | undefined;
     const session = sessionId ? sessions.get(sessionId) : undefined;
@@ -146,15 +177,24 @@ app.all("/mcp", authMiddleware, async (req: any, res: any) => {
         trackResponse(session, res);
       } else {
         res.status(400).json({
+          code: "invalid_transport",
           jsonrpc: "2.0",
-          error: { code: -32000, message: "Bad Request: Session exists but uses a different transport protocol" },
+          error: {
+            code: -32000,
+            message: "Bad Request: Session exists but uses a different transport protocol",
+          },
           id: null,
         });
         return;
       }
     } else if (!sessionId && req.method === "POST" && isInitializeRequest(req.body)) {
       if (sessions.size >= MAX_SESSIONS) {
-        res.status(503).json({ jsonrpc: "2.0", error: { code: -32000, message: "Too many open sessions" }, id: null });
+        res.status(503).json({
+          code: "too_many_sessions",
+          jsonrpc: "2.0",
+          error: { code: -32000, message: "Too many open sessions" },
+          id: null,
+        });
         return;
       }
 
@@ -165,6 +205,7 @@ app.all("/mcp", authMiddleware, async (req: any, res: any) => {
           sessions.set(sid, { transport, open: 0, lastActive: Date.now() });
         },
       });
+      newlyCreatedTransport = transport;
 
       transport.onclose = () => {
         const sid = transport.sessionId;
@@ -177,12 +218,22 @@ app.all("/mcp", authMiddleware, async (req: any, res: any) => {
       const server = createMcpServer();
       await server.connect(transport);
     } else if (sessionId) {
-      res.status(404).json({ jsonrpc: "2.0", error: { code: -32001, message: "Session not found" }, id: null });
+      res.status(404).json({
+        code: "session_not_found",
+        jsonrpc: "2.0",
+        error: { code: -32001, message: "Session not found" },
+        id: null,
+      });
       return;
     } else {
       res.status(400).json({
+        code: "invalid_session_request",
         jsonrpc: "2.0",
-        error: { code: -32000, message: "Bad Request: No valid session ID provided or not an initialize request" },
+        error: {
+          code: -32000,
+          message:
+            "Bad Request: No valid session ID provided or not an initialize request",
+        },
         id: null,
       });
       return;
@@ -190,22 +241,36 @@ app.all("/mcp", authMiddleware, async (req: any, res: any) => {
 
     await transport.handleRequest(req, res, req.body);
   } catch (error: any) {
+    // 若初始化阶段抛出异常，清理可能残留的空 session 防止内存泄漏
+    if (newlyCreatedTransport) {
+      const sid = newlyCreatedTransport.sessionId;
+      if (sid) {
+        sessions.delete(sid);
+      }
+      await newlyCreatedTransport.close().catch(() => {});
+    }
     console.error("[MCP Streamable] 处理请求异常:", error);
     if (!res.headersSent) {
-      res.status(500).json({ jsonrpc: "2.0", error: { code: -32603, message: "Internal server error" }, id: null });
+      res.status(500).json({
+        code: "internal_error",
+        jsonrpc: "2.0",
+        error: { code: -32603, message: "Internal server error" },
+        id: null,
+      });
     }
   }
 });
 
 // =============================================================================
-// 2. HTTP+SSE TRANSPORT (向下兼容旧版 SSE 客户端)
-//    端点: GET /sse 建立流, POST /message 发送消息
+// 2. HTTP+SSE TRANSPORT (端点: GET /sse 建立流, POST /message 发送消息)
 // =============================================================================
-
-app.get("/sse", authMiddleware, async (req: any, res: any) => {
+app.get("/sse", authMiddleware, async (_req: Request, res: Response) => {
   console.log("[MCP SSE] 接收到 SSE 连接请求");
   if (sessions.size >= MAX_SESSIONS) {
-    res.status(503).send("Too many open sessions");
+    res.status(503).json({
+      code: "too_many_sessions",
+      message: "Too many open sessions",
+    });
     return;
   }
 
@@ -218,45 +283,106 @@ app.get("/sse", authMiddleware, async (req: any, res: any) => {
     sessions.delete(transport.sessionId);
   };
 
-  const server = createMcpServer();
-  await server.connect(transport);
+  try {
+    const server = createMcpServer();
+    await server.connect(transport);
+  } catch (error: any) {
+    // 连接或初始化失败时立即移除残留会话并释放传输对象
+    sessions.delete(transport.sessionId);
+    await transport.close().catch(() => {});
+    console.error("[MCP SSE] 建立 SSE 会话失败:", error);
+    if (!res.headersSent) {
+      res.status(500).json({
+        code: "sse_init_failed",
+        message: error?.message || "建立 SSE 会话失败",
+      });
+    }
+  }
 });
 
-app.post(["/message", "/messages"], authMiddleware, async (req: any, res: any) => {
-  const sessionId = (req.query.sessionId as string) || (req.headers["mcp-session-id"] as string);
-  const session = sessions.get(sessionId);
+app.post(["/message", "/messages"], authMiddleware, async (req: Request, res: Response) => {
+  const sessionId =
+    (req.query.sessionId as string | undefined) ||
+    (req.headers["mcp-session-id"] as string | undefined);
+  const session = sessionId ? sessions.get(sessionId) : undefined;
 
   if (session && session.transport instanceof SSEServerTransport) {
     await session.transport.handlePostMessage(req, res, req.body);
   } else {
     res.status(400).json({
+      code: "session_not_found",
       jsonrpc: "2.0",
-      error: { code: -32000, message: `未找到活跃的 SSE 传输会话: ${sessionId || "未传 sessionId"}` },
+      error: {
+        code: -32000,
+        message: `未找到活跃的 SSE 传输会话: ${sessionId || "未传 sessionId"}`,
+      },
       id: null,
     });
   }
 });
 
-app.listen(config.port, config.host, () => {
+const httpServer = app.listen(config.port, config.host, () => {
   console.log("==================================================");
-  console.log(`🚀 微信公众号草稿箱 MCP 服务已启动 (双协议支持)`);
+  console.log("🚀 微信公众号草稿箱 MCP 服务已启动 (双协议支持)");
   console.log(`📡 监听地址: http://${config.host}:${config.port}`);
-  console.log(`⚡ Streamable HTTP 端点 (最新规范推荐): http://${config.host}:${config.port}/mcp`);
-  console.log(`🔗 HTTP+SSE 端点 (兼容旧版客户端): http://${config.host}:${config.port}/sse`);
-  console.log(`🔑 认证 API Key (32位+随机串): ${config.apiKey}`);
-  console.log(`📱 已配置公众号: ${config.accounts.length} 个`);
-  config.accounts.forEach((acc, idx) => {
-    console.log(`   [${idx + 1}] ${acc.name || "未命名"} (${acc.appid})`);
-  });
+  console.log(`⚡ Streamable HTTP 端点: http://${config.host}:${config.port}/mcp`);
+  console.log(`🔗 HTTP+SSE 端点: http://${config.host}:${config.port}/sse`);
+  console.log(`🔑 认证 API Key (已脱敏): ${maskApiKey(config.apiKey)}`);
+  console.log(
+    `🌐 CORS 允许来源: ${
+      config.corsOrigins.length > 0 ? config.corsOrigins.join(", ") : "(未开启跨域)"
+    }`
+  );
+  console.log(`📱 本地静态配置公众号数: ${config.accounts.length}`);
   console.log("==================================================");
 });
 
-process.on("SIGINT", async () => {
-  console.log("\n[MCP] 正在关闭服务并断开所有活跃会话...");
-  for (const [sid, { transport }] of Array.from(sessions.entries())) {
-    try {
-      await transport.close();
-    } catch {}
+let shuttingDown = false;
+
+/**
+ * 优雅停机处理函数：停止接收新连接、关闭所有活跃 MCP 传输会话并断开 Prisma 数据库连接。
+ * @param signal 触发停机的操作系统信号名（SIGINT / SIGTERM）
+ */
+async function gracefulShutdown(signal: string): Promise<void> {
+  if (shuttingDown) return;
+  shuttingDown = true;
+
+  console.log(`\n[MCP] 收到 ${signal} 信号，正在优雅关闭 HTTP、MCP 会话与数据库连接...`);
+  clearInterval(cleanupTimer);
+
+  // 兜底强制退出保护（10 秒）
+  const forceExitTimer = setTimeout(() => {
+    console.error("[MCP] 优雅停机超时，强制退出进程");
+    process.exit(1);
+  }, 10_000);
+  forceExitTimer.unref();
+
+  try {
+    await new Promise<void>((resolve) => {
+      httpServer.close(() => resolve());
+    });
+
+    for (const [sid, { transport }] of Array.from(sessions.entries())) {
+      try {
+        await transport.close();
+      } catch (err) {
+        console.warn(`[MCP] 关闭会话 ${sid} 失败:`, err);
+      }
+      sessions.delete(sid);
+    }
+
+    await prisma.$disconnect();
+    console.log("[MCP] 资源释放完毕，安全退出。");
+    process.exit(0);
+  } catch (err) {
+    console.error("[MCP] 停机过程中发生异常:", err);
+    process.exit(1);
   }
-  process.exit(0);
+}
+
+process.on("SIGINT", () => {
+  void gracefulShutdown("SIGINT");
+});
+process.on("SIGTERM", () => {
+  void gracefulShutdown("SIGTERM");
 });

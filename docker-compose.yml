@@ -1,24 +1,51 @@
 version: "3.8"
 
 services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: wepost-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-wepost}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请在环境中设置 POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-wepost}
+    volumes:
+      - wepost_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-wepost} -d ${POSTGRES_DB:-wepost}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
   wepost:
     build:
       context: .
       dockerfile: Dockerfile
     container_name: wepost
     restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
     ports:
-      - "3000:3000"   # Web 管理后台
-      - "3001:3001"   # 微信公众号草稿箱 MCP 服务 (SSE)
+      - "${PORT:-3000}:3000"         # Web 管理后台
+      - "${MCP_PORT:-3001}:3001"     # 微信公众号草稿箱 MCP 服务
     environment:
-      - NODE_ENV=production
-      - SERVICE_MODE=all        # 运行模式: all (全部) | web (仅后台) | mcp (仅MCP服务)
-      - PORT=3000
-      - MCP_PORT=3001
-      - MCP_API_KEY=sk-wepost-secret-key-2026
-      - DATABASE_URL=file:/app/prisma/dev.db
+      NODE_ENV: production
+      SERVICE_MODE: ${SERVICE_MODE:-all}       # 运行模式: all | web | mcp
+      PORT: 3000
+      MCP_PORT: 3001
+      MCP_HOST: 0.0.0.0
+      DATABASE_URL: ${DATABASE_URL:-postgresql://${POSTGRES_USER:-wepost}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-wepost}?schema=public}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?请在环境中设置 ADMIN_PASSWORD}
+      AUTH_SECRET: ${AUTH_SECRET:?请在环境中设置 AUTH_SECRET}
+      MCP_API_KEY: ${MCP_API_KEY:?请在环境中设置 MCP_API_KEY}
+      COOKIE_SECURE: ${COOKIE_SECURE:-}
+      MCP_CORS_ORIGIN: ${MCP_CORS_ORIGIN:-}
+      IMAGE_DIR: /app/data/images
     volumes:
-      # 持久化挂载：数据库、配置与图片去重缓存
-      - ./prisma:/app/prisma
+      # 持久化挂载：上传图片、配置与缓存目录
       - ./data:/app/data
       - ./config:/app/config
+
+volumes:
+  wepost_pg_data:

@@ -1,4 +1,4 @@
-import { ConfigManager } from "./config";
+import { ConfigManager, maskApiKey } from "./config";
 import { ImageCache } from "./cache";
 import { simpleMarkdownToHtml, extractDigest, applyWechatInlineStyles } from "./markdown";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
@@ -11,7 +11,7 @@ async function runTests() {
   // 1. 测试 ConfigManager
   console.log("1. 测试 ConfigManager...");
   const config = ConfigManager.getInstance().getConfig();
-  console.log(`   API Key: ${config.apiKey}`);
+  console.log(`   API Key (脱敏): ${maskApiKey(config.apiKey)}`);
   console.log(`   Port: ${config.port}`);
   console.log("   [通过] ConfigManager 加载正常");
 

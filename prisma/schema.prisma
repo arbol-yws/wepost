@@ -1,3 +1,6 @@
+// Prisma 数据库模型定义（PostgreSQL）
+// 包含公众号配置、文章/草稿状态、微信图片素材去重缓存与发布任务流水
+
 generator client {
   provider = "prisma-client-js"
 }
@@ -30,29 +33,37 @@ model WechatAccount {
 }
 
 model Article {
-  id               String    @id @default(cuid())
-  accountId        String
-  title            String
-  author           String?
-  digest           String?
-  contentHtml      String
-  contentWechat    String?
-  contentSourceUrl String?
-  coverImageUrl    String?
-  thumbMediaId     String?
-  mediaId          String?   // 微信返回的草稿 media_id 或发布 article_id
-  articleType      String    @default("draft") // draft | freepublish
-  syncStatus       String    @default("local") // local | pushed | published | failed
-  errorMessage     String?
-  wechatUrl        String?   // 文章阅读链接 (针对已发布)
-  needOpenComment  Int       @default(1)
-  onlyFansCanComment Int     @default(0)
-  publishedAt      DateTime?
-  createdAt        DateTime  @default(now())
-  updatedAt        DateTime  @updatedAt
+  id                 String    @id @default(cuid())
+  accountId          String
+  title              String
+  author             String?
+  digest             String?
+  contentHtml        String
+  contentWechat      String?
+  contentSourceUrl   String?
+  coverImageUrl      String?
+  thumbMediaId       String?
+  mediaId            String?   // 微信返回的草稿 media_id 或已发布 article_id
+  publishId          String?   // 微信 freepublish/submit 返回的 publish_id
+  publishedArticleId String?   // 微信发表成功后生成的最终 article_id
+  publishMode        String?   // freepublish | mass_send
+  articleIndex       Int       @default(0) // 多图文草稿或已发布图文中的索引位置
+  articleType        String    @default("news") // news | newspic | (兼容旧值) draft | freepublish
+  syncStatus         String    @default("local") // local | pushing | pushed | publishing | published | failed
+  errorMessage       String?
+  wechatUrl          String?   // 文章阅读链接 (针对已发布)
+  needOpenComment    Int       @default(1)
+  onlyFansCanComment Int       @default(0)
+  publishedAt        DateTime?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
 
   account WechatAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
   tasks   PublishTask[]
+
+  @@index([accountId, syncStatus, updatedAt(sort: Desc)])
+  @@index([accountId, mediaId])
+  @@index([accountId, publishId])
 }
 
 model WechatImageAsset {
@@ -74,7 +85,7 @@ model PublishTask {
   id            String   @id @default(cuid())
   accountId     String
   articleId     String
-  taskType      String   @default("push_draft") // push_draft | freepublish
+  taskType      String   @default("push_draft") // push_draft | freepublish | mass_send
   status        String   @default("pending")    // pending | processing | success | failed
   retryCount    Int      @default(0)
   resultPayload String?
@@ -83,4 +94,7 @@ model PublishTask {
 
   account WechatAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
   article Article       @relation(fields: [articleId], references: [id], onDelete: Cascade)
+
+  @@index([articleId, createdAt(sort: Desc)])
+  @@index([accountId, status])
 }

@@ -2,6 +2,12 @@ node_modules
 .next
 .git
 .gitignore
+.env
+.env.*
+!.env.example
+config/wechat.json
+data/
+tests/
 .trash*
 npm-debug.log*
 yarn-debug.log*

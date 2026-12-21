@@ -1,19 +1,32 @@
+/**
+ * 文件职责：管理后台登录页面，集成安全回跳路径校验（防开放重定向）与登录态提交交互。
+ */
 "use client";
 
 import React, { useState, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Layers, Lock, Eye, EyeOff, ArrowRight } from "lucide-react";
+import { sanitizeRedirectPath } from "@/lib/redirect";
 
+/**
+ * 内部登录表单组件（包裹在 Suspense 内以读取 URL 查询参数）。
+ * @returns 登录表单 JSX
+ */
 function LoginForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const from = searchParams.get("from") || "/";
+  // 严格校验回跳地址，仅允许站内单斜杠相对路径，防范开放重定向
+  const from = sanitizeRedirectPath(searchParams.get("from"));
 
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
 
+  /**
+   * 提交管理密码登录，成功后跳转至已校验的站内目标路径。
+   * @param e 表单提交事件
+   */
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!password) {
@@ -49,7 +62,7 @@ function LoginForm() {
     <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-8">
       <div className="mb-6">
         <h2 className="text-base font-semibold text-gray-900">系统鉴权认证</h2>
-        <p className="text-xs text-gray-400 mt-0.5">请输入固定管理密码以进入控制台</p>
+        <p className="text-xs text-gray-400 mt-0.5">请输入管理密码以进入控制台</p>
       </div>
 
       {errorMsg && (
@@ -98,11 +111,14 @@ function LoginForm() {
   );
 }
 
+/**
+ * 登录页入口组件。
+ * @returns 登录页面 JSX
+ */
 export default function LoginPage() {
   return (
     <div className="min-h-screen flex items-center justify-center bg-slate-50 px-4 select-none">
       <div className="w-full max-w-md">
-        {/* 品牌标识 */}
         <div className="text-center mb-8">
           <div className="w-14 h-14 rounded-2xl bg-emerald-600 flex items-center justify-center text-white mx-auto shadow-md mb-4">
             <Layers className="w-8 h-8" />
@@ -111,12 +127,14 @@ export default function LoginPage() {
           <p className="text-xs text-gray-500 mt-1">微信公众号自动发布与草稿箱管理系统</p>
         </div>
 
-        <Suspense fallback={<div className="p-8 text-center text-gray-400 text-xs">加载登录表单...</div>}>
+        <Suspense
+          fallback={<div className="p-8 text-center text-gray-400 text-xs">加载登录表单...</div>}
+        >
           <LoginForm />
         </Suspense>
 
         <p className="text-center text-[11px] text-gray-400 mt-6">
-          默认密码可通过服务器环境变量 <code>ADMIN_PASSWORD</code> 进行自定义配置
+          管理员密码通过服务器环境变量 <code>ADMIN_PASSWORD</code> 进行配置
         </p>
       </div>
     </div>

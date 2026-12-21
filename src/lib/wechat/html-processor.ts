@@ -1,195 +1,321 @@
+/**
+ * 文件职责：Web 后台侧文章富文本处理器，负责正文 XSS 净化、安全图片下载/本地白名单读取、
+ * 微信 CDN 转链与去重缓存、封面永久素材上传以及微信公众号内联样式注入。
+ */
 import * as cheerio from "cheerio";
 import crypto from "crypto";
-import axios from "axios";
 import { WechatClient } from "./client";
 import { prisma } from "../prisma";
+import { loadSafeImage } from "../safe-image";
+import { applyWechatInlineStyles, sanitizeWechatHtml } from "../../mcp/markdown";
 
+/**
+ * 文章微信化处理结果结构。
+ */
 export interface ProcessedArticleResult {
+  /** 已完成图片转链、XSS 净化及样式内联化的最终 HTML */
   processedHtml: string;
+  /** 封面永久素材 thumb_media_id */
   thumbMediaId: string;
+  /** 最终确定的封面图来源地址 */
   coverImageUrl?: string;
 }
 
-// 公众号优雅内联样式规则表
-const ELEMENT_STYLES: Record<string, string> = {
-  p: "font-size: 16px; line-height: 1.75; letter-spacing: 0.5px; color: #333333; margin-bottom: 16px; word-break: break-word;",
-  section: "font-size: 16px; line-height: 1.75; color: #333333; margin-bottom: 16px;",
-  h1: "font-size: 22px; font-weight: bold; color: #111111; margin-top: 24px; margin-bottom: 16px; border-bottom: 2px solid #07c160; padding-bottom: 8px;",
-  h2: "font-size: 19px; font-weight: bold; color: #111111; margin-top: 20px; margin-bottom: 14px; padding-left: 8px; border-left: 4px solid #07c160;",
-  h3: "font-size: 17px; font-weight: bold; color: #222222; margin-top: 16px; margin-bottom: 10px;",
-  blockquote: "margin: 16px 0; padding: 12px 16px; background: #f7f7f7; border-left: 4px solid #07c160; color: #666666; border-radius: 4px;",
-  pre: "font-family: Menlo, Monaco, Consolas, 'Courier New', monospace; font-size: 13px; background-color: #282c34; color: #abb2bf; border-radius: 4px; padding: 12px; overflow-x: auto; margin: 16px 0;",
-  code: "font-family: Menlo, Monaco, Consolas, 'Courier New', monospace; font-size: 14px; background-color: #f3f4f6; color: #eb5757; padding: 2px 6px; border-radius: 3px;",
-  img: "max-width: 100% !important; height: auto !important; display: block; margin: 16px auto; border-radius: 4px;",
-  ul: "margin: 12px 0 16px 20px; padding-left: 0;",
-  ol: "margin: 12px 0 16px 20px; padding-left: 0;",
-  li: "margin-bottom: 6px; line-height: 1.6; color: #333333;",
-};
-
 /**
- * 辅助函数：根据 URL 计算 MD5
+ * 文章正文图片处理配置选项。
  */
-function hashString(str: string): string {
-  return crypto.createHash("md5").update(str).digest("hex");
+export interface ProcessArticleOptions {
+  /** 是否显式忽略正文图片转链失败（默认 false：任一图片失败立即中止并抛错） */
+  ignoreImageErrors?: boolean;
 }
 
 /**
- * 辅助函数：下载图片为 Buffer
+ * 计算字符串的 SHA-256 哈希，用于数据库素材去重索引。
+ * @param input 原始 URL 或二进制内容
+ * @returns 十六进制哈希字符串
  */
-async function fetchImageBuffer(url: string): Promise<{ buffer: Buffer; mime: string; filename: string }> {
-  if (url.startsWith("data:")) {
-    const matches = url.match(/^data:([A-Za-z-+\/]+);base64,(.+)$/);
-    if (!matches || matches.length !== 3) {
-      throw new Error("无效的 base64 图片数据");
-    }
-    const mime = matches[1];
-    const buffer = Buffer.from(matches[2], "base64");
-    const ext = mime.split("/")[1] || "png";
-    return { buffer, mime, filename: `upload.${ext}` };
-  }
+function sha256(input: string | Buffer): string {
+  return crypto.createHash("sha256").update(input).digest("hex");
+}
 
-  const response = await axios.get(url, {
-    responseType: "arraybuffer",
-    timeout: 15000,
-    headers: {
-      "User-Agent":
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+/**
+ * 计算旧版 MD5 哈希（兼容历史已入库记录的命中查询）。
+ * @param input 原始字符串
+ * @returns 十六进制 MD5 哈希
+ */
+function legacyMd5(input: string): string {
+  return crypto.createHash("md5").update(input).digest("hex");
+}
+
+/**
+ * 根据原始来源 URL 与内容哈希查询并上传单张正文图片，同时双写 urlHash 与 contentHash 缓存。
+ * @param client 微信客户端实例
+ * @param accountId 账号数据库 ID
+ * @param src 图片来源（安全 URL / Base64 / 白名单本地路径）
+ * @returns 微信 CDN 图片链接
+ */
+async function uploadAndCacheContentImage(
+  client: WechatClient,
+  accountId: string,
+  src: string
+): Promise<string> {
+  const urlHash = sha256(src);
+  const oldMd5 = legacyMd5(src);
+
+  // 1. 优先按 urlHash（含兼容历史 MD5）命中数据库缓存，避免重复下载外链
+  const cachedByUrl = await prisma.wechatImageAsset.findFirst({
+    where: {
+      accountId,
+      assetType: "uploadimg",
+      originUrlHash: { in: [urlHash, oldMd5] },
     },
   });
+  if (cachedByUrl) {
+    return cachedByUrl.wechatUrl;
+  }
 
-  const mime = String(response.headers["content-type"] || "image/jpeg");
-  const ext = mime.includes("png") ? "png" : mime.includes("gif") ? "gif" : "jpg";
-  return {
-    buffer: Buffer.from(response.data),
-    mime,
-    filename: `image_${Date.now()}.${ext}`,
-  };
+  // 2. 通过安全图片模块加载（带 SSRF、目录穿越、10MB 与魔数校验）
+  const { buffer, filename } = await loadSafeImage(src);
+  const contentHash = sha256(buffer);
+
+  // 3. 按内容哈希检查去重
+  const cachedByContent = await prisma.wechatImageAsset.findUnique({
+    where: {
+      accountId_originUrlHash_assetType: {
+        accountId,
+        originUrlHash: contentHash,
+        assetType: "uploadimg",
+      },
+    },
+  });
+  if (cachedByContent) {
+    // 同步补写 urlHash 索引，后续同外链直接命中免下载
+    if (urlHash !== contentHash) {
+      await prisma.wechatImageAsset.upsert({
+        where: {
+          accountId_originUrlHash_assetType: {
+            accountId,
+            originUrlHash: urlHash,
+            assetType: "uploadimg",
+          },
+        },
+        update: { wechatUrl: cachedByContent.wechatUrl },
+        create: {
+          accountId,
+          originUrlHash: urlHash,
+          originUrl: src.substring(0, 500),
+          wechatUrl: cachedByContent.wechatUrl,
+          assetType: "uploadimg",
+        },
+      });
+    }
+    return cachedByContent.wechatUrl;
+  }
+
+  // 4. 上传到微信 CDN 并双写 contentHash 与 urlHash 映射
+  const wechatUrl = await client.uploadContentImage(buffer, filename);
+  const hashesToWrite = urlHash === contentHash ? [contentHash] : [contentHash, urlHash];
+
+  for (const hash of hashesToWrite) {
+    await prisma.wechatImageAsset.upsert({
+      where: {
+        accountId_originUrlHash_assetType: {
+          accountId,
+          originUrlHash: hash,
+          assetType: "uploadimg",
+        },
+      },
+      update: { wechatUrl },
+      create: {
+        accountId,
+        originUrlHash: hash,
+        originUrl: src.substring(0, 500),
+        wechatUrl,
+        assetType: "uploadimg",
+      },
+    });
+  }
+
+  return wechatUrl;
 }
 
 /**
- * 将 HTML 中的图片自动上传至微信，并完成样式内联化
+ * 上传并缓存单张封面/贴图永久素材，返回 thumb_media_id（支持直接复用已有 media_id）。
+ * @param client 微信客户端实例
+ * @param accountId 账号数据库 ID
+ * @param imageSource 封面图来源（URL / Base64 / 白名单本地路径 / 已有 media_id）
+ * @returns 微信永久素材 media_id
+ */
+export async function uploadAndCacheThumbMaterial(
+  client: WechatClient,
+  accountId: string,
+  imageSource: string
+): Promise<string> {
+  // 若本身已是微信 media_id，直接复用
+  if (
+    /^[a-zA-Z0-9_-]{20,80}$/.test(imageSource) &&
+    !/\.(jpe?g|png|gif|webp)$/i.test(imageSource)
+  ) {
+    return imageSource;
+  }
+
+  const urlHash = sha256(imageSource);
+  const oldMd5 = legacyMd5(imageSource);
+
+  const cachedByUrl = await prisma.wechatImageAsset.findFirst({
+    where: {
+      accountId,
+      assetType: "thumb",
+      originUrlHash: { in: [urlHash, oldMd5] },
+    },
+  });
+  if (cachedByUrl?.wechatMediaId) {
+    return cachedByUrl.wechatMediaId;
+  }
+
+  const { buffer, filename } = await loadSafeImage(imageSource);
+  const contentHash = sha256(buffer);
+
+  const cachedByContent = await prisma.wechatImageAsset.findUnique({
+    where: {
+      accountId_originUrlHash_assetType: {
+        accountId,
+        originUrlHash: contentHash,
+        assetType: "thumb",
+      },
+    },
+  });
+  if (cachedByContent?.wechatMediaId) {
+    if (urlHash !== contentHash) {
+      await prisma.wechatImageAsset.upsert({
+        where: {
+          accountId_originUrlHash_assetType: {
+            accountId,
+            originUrlHash: urlHash,
+            assetType: "thumb",
+          },
+        },
+        update: {
+          wechatMediaId: cachedByContent.wechatMediaId,
+          wechatUrl: cachedByContent.wechatUrl,
+        },
+        create: {
+          accountId,
+          originUrlHash: urlHash,
+          originUrl: imageSource.substring(0, 500),
+          wechatUrl: cachedByContent.wechatUrl,
+          wechatMediaId: cachedByContent.wechatMediaId,
+          assetType: "thumb",
+        },
+      });
+    }
+    return cachedByContent.wechatMediaId;
+  }
+
+  const uploadRes = await client.uploadThumbMaterial(buffer, filename);
+  const hashesToWrite = urlHash === contentHash ? [contentHash] : [contentHash, urlHash];
+
+  for (const hash of hashesToWrite) {
+    await prisma.wechatImageAsset.upsert({
+      where: {
+        accountId_originUrlHash_assetType: {
+          accountId,
+          originUrlHash: hash,
+          assetType: "thumb",
+        },
+      },
+      update: {
+        wechatMediaId: uploadRes.mediaId,
+        wechatUrl: uploadRes.url,
+      },
+      create: {
+        accountId,
+        originUrlHash: hash,
+        originUrl: imageSource.substring(0, 500),
+        wechatUrl: uploadRes.url,
+        wechatMediaId: uploadRes.mediaId,
+        assetType: "thumb",
+      },
+    });
+  }
+
+  return uploadRes.mediaId;
+}
+
+/**
+ * 将文章 HTML 中的图片安全转存至微信 CDN、净化危险标签并完成微信公众号内联样式注入。
+ * 默认策略：正文任一图片转链失败时中止并抛出汇总错误，防止外链残留在微信草稿中造成破图。
+ * @param accountId 公众号数据库 ID
+ * @param rawHtml 原始 HTML 正文
+ * @param userCoverUrl 可选用户指定的封面图地址
+ * @param userThumbMediaId 可选已有的微信封面素材 media_id
+ * @param options 处理选项（如 ignoreImageErrors）
+ * @returns 微信化处理结果
  */
 export async function processArticleForWechat(
   accountId: string,
   rawHtml: string,
   userCoverUrl?: string,
-  userThumbMediaId?: string
+  userThumbMediaId?: string,
+  options: ProcessArticleOptions = {}
 ): Promise<ProcessedArticleResult> {
   const client = new WechatClient(accountId);
-  const $ = cheerio.load(rawHtml, null, false);
+  const sanitizedRawHtml = sanitizeWechatHtml(rawHtml);
+  const $ = cheerio.load(sanitizedRawHtml, null, false);
   const imgElements = $("img").toArray();
 
   let firstFoundImageUrl = userCoverUrl;
+  const failedImages: Array<{ src: string; reason: string }> = [];
 
-  // 1. 处理正文所有 <img>
+  // 1. 处理正文所有 <img> 转链
   for (const el of imgElements) {
     const src = $(el).attr("src");
     if (!src) continue;
 
-    // 如果已经是微信 mmbiz 图片，无需转链
     if (src.includes("mmbiz.qpic.cn")) {
       if (!firstFoundImageUrl) firstFoundImageUrl = src;
       continue;
     }
 
-    const urlHash = hashString(src);
+    try {
+      const wechatUrl = await uploadAndCacheContentImage(client, accountId, src);
+      $(el).attr("src", wechatUrl);
+      $(el).removeAttr("srcset");
+      $(el).removeAttr("loading");
 
-    // 检查本地数据库是否曾经转换过此图
-    const existingAsset = await prisma.wechatImageAsset.findUnique({
-      where: {
-        accountId_originUrlHash_assetType: {
-          accountId,
-          originUrlHash: urlHash,
-          assetType: "uploadimg",
-        },
-      },
-    });
-
-    let wechatUrl = "";
-    if (existingAsset) {
-      wechatUrl = existingAsset.wechatUrl;
-    } else {
-      try {
-        const { buffer, filename } = await fetchImageBuffer(src);
-        wechatUrl = await client.uploadContentImage(buffer, filename);
-
-        await prisma.wechatImageAsset.create({
-          data: {
-            accountId,
-            originUrlHash: urlHash,
-            originUrl: src.substring(0, 500),
-            wechatUrl,
-            assetType: "uploadimg",
-          },
-        });
-      } catch (err: any) {
-        console.error(`转存图片失败: ${src}`, err.message);
-        continue;
+      if (!firstFoundImageUrl) {
+        firstFoundImageUrl = src;
       }
+    } catch (err: any) {
+      const reason = err?.message || String(err);
+      failedImages.push({ src, reason });
+      console.error(`[HTMLProcessor] 正文图片转链失败: ${src} -> ${reason}`);
     }
+  }
 
-    $(el).attr("src", wechatUrl);
-    $(el).removeAttr("srcset");
-    $(el).removeAttr("loading");
-
-    if (!firstFoundImageUrl) {
-      firstFoundImageUrl = src;
-    }
+  if (failedImages.length > 0 && !options.ignoreImageErrors) {
+    const details = failedImages
+      .map((item, idx) => `${idx + 1}. ${item.src.slice(0, 120)} (${item.reason})`)
+      .join("; ");
+    throw new Error(`正文中有 ${failedImages.length} 张图片转链失败，已中止推送：${details}`);
   }
 
   // 2. 处理图文封面 (thumb_media_id)
   let thumbMediaId = userThumbMediaId || "";
-  let finalCoverUrl = userCoverUrl || firstFoundImageUrl;
+  const finalCoverUrl = userCoverUrl || firstFoundImageUrl;
 
   if (!thumbMediaId && finalCoverUrl) {
-    const coverHash = hashString(finalCoverUrl);
-    const existingThumb = await prisma.wechatImageAsset.findUnique({
-      where: {
-        accountId_originUrlHash_assetType: {
-          accountId,
-          originUrlHash: coverHash,
-          assetType: "thumb",
-        },
-      },
-    });
-
-    if (existingThumb && existingThumb.wechatMediaId) {
-      thumbMediaId = existingThumb.wechatMediaId;
-    } else {
-      try {
-        const { buffer, filename } = await fetchImageBuffer(finalCoverUrl);
-        const uploadRes = await client.uploadThumbMaterial(buffer, filename);
-        thumbMediaId = uploadRes.mediaId;
-
-        await prisma.wechatImageAsset.create({
-          data: {
-            accountId,
-            originUrlHash: coverHash,
-            originUrl: finalCoverUrl.substring(0, 500),
-            wechatUrl: uploadRes.url,
-            wechatMediaId: thumbMediaId,
-            assetType: "thumb",
-          },
-        });
-      } catch (err: any) {
-        console.error(`上传封面素材失败: ${finalCoverUrl}`, err.message);
-      }
-    }
+    thumbMediaId = await uploadAndCacheThumbMaterial(client, accountId, finalCoverUrl);
   }
 
   if (!thumbMediaId) {
-    throw new Error("未能生成微信封面图素材 (thumb_media_id)，请提供有效的封面图片或在文章中包含至少一张图片。");
+    throw new Error(
+      "未能生成微信封面图素材 (thumb_media_id)，请提供有效的封面图片或在文章中包含至少一张图片。"
+    );
   }
 
-  // 3. 将常见排版标签内联化样式
-  for (const [selector, style] of Object.entries(ELEMENT_STYLES)) {
-    $(selector).each((_, element) => {
-      const existingStyle = $(element).attr("style") || "";
-      $(element).attr("style", `${style} ${existingStyle}`.trim());
-    });
-  }
-
-  const processedHtml = `<section style="max-width: 677px; margin: 0 auto; box-sizing: border-box;">${$.html()}</section>`;
+  // 3. 注入微信公众号内联样式
+  const processedHtml = applyWechatInlineStyles($.html());
 
   return {
     processedHtml,

@@ -1,3 +1,7 @@
+/**
+ * 文件职责：文章/草稿卡片组件，展示内容形态标签、推送与审核发布状态机徽章，
+ * 并提供推送草稿、正式发表、阅读原件与删除等操作。
+ */
 "use client";
 
 import React, { useState } from "react";
@@ -22,7 +26,7 @@ export interface ArticleItem {
   coverImageUrl?: string | null;
   mediaId?: string | null;
   articleType: string; // draft | freepublish
-  syncStatus: string;  // local | pushed | published | failed
+  syncStatus: string;  // local | pushing | pushed | publishing | published | failed
   errorMessage?: string | null;
   wechatUrl?: string | null;
   publishedAt?: string | null;
@@ -98,6 +102,20 @@ export function ArticleCard({ article, onRefresh }: ArticleCardProps) {
       return (
         <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium bg-emerald-100 text-emerald-800">
           <CheckCircle className="w-3 h-3" /> 已发布
+        </span>
+      );
+    }
+    if (article.syncStatus === "publishing") {
+      return (
+        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium bg-amber-100 text-amber-800">
+          <Clock className="w-3 h-3" /> 审核发布中
+        </span>
+      );
+    }
+    if (article.syncStatus === "pushing") {
+      return (
+        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium bg-sky-100 text-sky-800">
+          <UploadCloud className="w-3 h-3" /> 推送中
         </span>
       );
     }
@@ -218,14 +236,18 @@ export function ArticleCard({ article, onRefresh }: ArticleCardProps) {
       <div className="px-5 py-3.5 bg-gray-50/70 border-t border-gray-100 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           {/* 草稿推送到微信 */}
-          {article.syncStatus !== "published" && (
+          {article.syncStatus !== "published" && article.syncStatus !== "publishing" && (
             <button
               onClick={handlePushToDraft}
-              disabled={loadingAction !== null}
+              disabled={loadingAction !== null || article.syncStatus === "pushing"}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-emerald-600 text-white hover:bg-emerald-700 transition-colors disabled:opacity-50"
             >
               <UploadCloud className="w-3.5 h-3.5" />
-              {loadingAction === "push" ? "推送中..." : article.syncStatus === "pushed" ? "更新微信草稿" : "推送到草稿箱"}
+              {loadingAction === "push" || article.syncStatus === "pushing"
+                ? "推送中..."
+                : article.syncStatus === "pushed"
+                ? "更新微信草稿"
+                : "推送到草稿箱"}
             </button>
           )}
 

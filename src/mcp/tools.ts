@@ -1,3 +1,7 @@
+/**
+ * 文件职责：注册并分发微信公众号草稿箱 MCP 工具清单（ListTools / CallTool），
+ * 兼容无参工具调用（如 list_accounts），校验分页上下界参数并透传图片容错开关。
+ */
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import {
   ListToolsRequestSchema,
@@ -7,8 +11,46 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import { WeChatService } from "./wechat";
 
-export function registerMcpTools(server: Server) {
-  const wechat = WeChatService.getInstance();
+/**
+ * 校验 MCP `list_drafts` 的分页参数（offset >= 0 且 1 <= count <= 20 的整数）。
+ * @param rawOffset 原始偏移量参数
+ * @param rawCount 原始分页数量参数
+ * @returns 校验通过的 `{ offset, count }`
+ */
+export function validateListDraftsPagination(
+  rawOffset?: unknown,
+  rawCount?: unknown
+): { offset: number; count: number } {
+  const offset = rawOffset === undefined ? 0 : Number(rawOffset);
+  const count = rawCount === undefined ? 20 : Number(rawCount);
+
+  if (!Number.isInteger(offset) || offset < 0) {
+    throw new McpError(
+      ErrorCode.InvalidParams,
+      `参数 offset 非法：必须为大于等于 0 的整数（当前值: ${String(rawOffset)}）`
+    );
+  }
+
+  if (!Number.isInteger(count) || count < 1 || count > 20) {
+    throw new McpError(
+      ErrorCode.InvalidParams,
+      `参数 count 非法：必须为 1 到 20 之间的整数（当前值: ${String(rawCount)}）`
+    );
+  }
+
+  return { offset, count };
+}
+
+/**
+ * 向 MCP Server 注册所有微信公众号草稿与发布管理工具及其请求处理器。
+ * @param server MCP Server 实例
+ * @param wechatService 可选注入的 WeChatService 实例（默认使用全局单例，便于单元测试）
+ */
+export function registerMcpTools(
+  server: Server,
+  wechatService: WeChatService = WeChatService.getInstance()
+) {
+  const wechat = wechatService;
 
   // 注册工具清单
   server.setRequestHandler(ListToolsRequestSchema, async () => {
@@ -44,7 +86,7 @@ export function registerMcpTools(server: Server) {
               },
               cover_image: {
                 type: "string",
-                description: "封面图。本地文件路径、图片公网 URL、Base64 或已有微信 media_id",
+                description: "封面图。白名单目录本地文件路径、公网图片 URL、Base64 或已有微信 media_id",
               },
               digest: {
                 type: "string",
@@ -58,12 +100,18 @@ export function registerMcpTools(server: Server) {
                 type: "array",
                 items: { type: "string" },
                 description:
-                  "正文图片列表（本地文件路径或 URL），按在正文中的出现顺序排列",
+                  "正文图片列表（白名单目录本地文件路径或公网 URL），按在正文中的出现顺序排列",
               },
               only_local: {
                 type: "boolean",
                 description:
-                  "是否仅保存至本地管理后台（待推送状态），默认为 false。设为 true 时不直推微信，可后续在后台人工预览确认或通过 push_draft_to_wechat 工具推送",
+                  "是否仅保存至本地管理后台（待推送状态），默认为 false。设为 true 时不调用微信接口，可后续通过 push_draft_to_wechat 推送",
+                default: false,
+              },
+              ignore_image_errors: {
+                type: "boolean",
+                description:
+                  "正文图片转链失败时是否跳过继续推送，默认为 false（默认任一图片失败即中止并报错）",
                 default: false,
               },
             },
@@ -73,7 +121,7 @@ export function registerMcpTools(server: Server) {
         {
           name: "create_newspic_draft",
           description:
-            "创建微信公众号小绿书/贴图（图片消息 newspic）草稿。类似小红书图文笔记，支持1~20张图片流式展示（首张自动为封面）及纯文本正文。支持 only_local: true 仅保存本地待推送",
+            "创建微信公众号小绿书/贴图（图片消息 newspic）草稿。类似小红书图文笔记，支持1~20张图片流式展示（首张自动为封面）及纯文本正文。支持 only_local: true 仅保存本地待推送（延迟至推送时上传素材）",
           inputSchema: {
             type: "object",
             properties: {
@@ -93,7 +141,7 @@ export function registerMcpTools(server: Server) {
                 type: "array",
                 items: { type: "string" },
                 description:
-                  "图片列表（1~20张，支持本地文件路径、公网 URL、Base64 或已有微信 media_id，第一张自动作为封面图）",
+                  "图片列表（1~20张，支持白名单本地文件路径、公网 URL、Base64 或已有微信 media_id，第一张自动作为封面图）",
               },
               author: {
                 type: "string",
@@ -102,7 +150,7 @@ export function registerMcpTools(server: Server) {
               only_local: {
                 type: "boolean",
                 description:
-                  "是否仅保存至本地管理后台（待推送状态），默认为 false。设为 true 时不直推微信，可在 Web 管理后台预览确认后再推送",
+                  "是否仅保存至本地管理后台（待推送状态），默认为 false。设为 true 时不提前上传微信素材，延迟至推送时上传",
                 default: false,
               },
             },
@@ -111,7 +159,8 @@ export function registerMcpTools(server: Server) {
         },
         {
           name: "push_draft_to_wechat",
-          description: "将已保存在本地数据库中的草稿（处于 local 状态）正式推送到微信公众号官方草稿箱",
+          description:
+            "将已保存在本地数据库中的草稿推送到微信公众号官方草稿箱（已有 mediaId 时优先原地更新）",
           inputSchema: {
             type: "object",
             properties: {
@@ -126,7 +175,13 @@ export function registerMcpTools(server: Server) {
               content_images: {
                 type: "array",
                 items: { type: "string" },
-                description: "可选正文图片列表（本地文件路径或 URL），用于替换占位符",
+                description: "可选正文图片列表（白名单本地文件路径或公网 URL），用于替换占位符",
+              },
+              ignore_image_errors: {
+                type: "boolean",
+                description:
+                  "正文图片转链失败时是否跳过继续推送，默认为 false（默认中止报错）",
+                default: false,
               },
             },
             required: ["appid", "local_id"],
@@ -134,7 +189,7 @@ export function registerMcpTools(server: Server) {
         },
         {
           name: "list_drafts",
-          description: "列出目标公众号的草稿列表（分页拉取）",
+          description: "列出目标公众号的草稿列表（分页拉取，offset >= 0 且 1 <= count <= 20）",
           inputSchema: {
             type: "object",
             properties: {
@@ -144,12 +199,15 @@ export function registerMcpTools(server: Server) {
               },
               offset: {
                 type: "integer",
-                description: "偏移量，默认 0",
+                minimum: 0,
+                description: "偏移量，必须 >= 0，默认 0",
                 default: 0,
               },
               count: {
                 type: "integer",
-                description: "返回数量，默认 20，微信接口上限 20",
+                minimum: 1,
+                maximum: 20,
+                description: "返回数量，必须为 1~20，默认 20",
                 default: 20,
               },
             },
@@ -199,7 +257,7 @@ export function registerMcpTools(server: Server) {
               },
               cover_image: {
                 type: "string",
-                description: "更新后的封面图（本地路径或 URL）",
+                description: "更新后的封面图（白名单本地路径或公网 URL）",
               },
               digest: {
                 type: "string",
@@ -212,7 +270,13 @@ export function registerMcpTools(server: Server) {
               content_images: {
                 type: "array",
                 items: { type: "string" },
-                description: "正文图片列表（本地文件路径或 URL）",
+                description: "正文图片列表（白名单本地文件路径或公网 URL）",
+              },
+              ignore_image_errors: {
+                type: "boolean",
+                description:
+                  "正文图片转链失败时是否跳过继续更新，默认为 false（默认中止报错）",
+                default: false,
               },
             },
             required: ["appid", "media_id", "title", "content", "cover_image"],
@@ -239,7 +303,7 @@ export function registerMcpTools(server: Server) {
         {
           name: "publish_draft",
           description:
-            "将草稿箱中的文章正式发布到微信公众号。支持两种模式：1. 'publish'（发表模式，默认）：不消耗群发配额，无手机强提醒，生成永久公开阅读链接并在公众号主页展示；2. 'mass_send'（群发模式）：向全部关注者推送微信手机通知强提醒，占用公众号每日/月群发配额（订阅号每天限1次，服务号每月限4次）。支持传入 media_id 或 local_id。",
+            "将草稿箱中的文章正式发布到微信公众号。支持两种模式：1. 'publish'（发表模式，默认）：不消耗群发配额，无手机强提醒，生成永久公开阅读链接并在公众号主页展示；2. 'mass_send'（群发模式）：向全部关注者推送微信手机通知强提醒，占用公众号每日/月群发配额。支持传入 media_id 或 local_id。",
           inputSchema: {
             type: "object",
             properties: {
@@ -259,7 +323,7 @@ export function registerMcpTools(server: Server) {
                 type: "string",
                 enum: ["publish", "mass_send"],
                 description:
-                  "发布类型：'publish' 为发表模式（默认，不消耗群发配额，生成永久公开链接并在公众号主页展示）；'mass_send' 为群发模式（向所有粉丝发送微信强通知，消耗群发配额）",
+                  "发布类型：'publish' 为发表模式（默认）；'mass_send' 为群发模式",
                 default: "publish",
               },
               send_ignore_reprint: {
@@ -276,7 +340,7 @@ export function registerMcpTools(server: Server) {
         {
           name: "get_publish_status",
           description:
-            "查询发表（freepublish）任务的审核下发状态，并在发布成功后返回官方永久公开访问长效链接（article_url）",
+            "查询发表（freepublish）任务的审核下发状态（覆盖 0~6 全部状态码），发布成功后自动回写文章永久链接与终态",
           inputSchema: {
             type: "object",
             properties: {
@@ -309,11 +373,11 @@ export function registerMcpTools(server: Server) {
               },
               appsecret: {
                 type: "string",
-                description: "可选，更新公众号的开发者密钥 AppSecret",
+                description: "可选，更新公众号的开发者密钥 AppSecret（会自动清空旧缓存 Token）",
               },
               originalId: {
-                type: "string",
-                description: "可选，公众号微信原始ID（gh_开头）",
+                type: ["string", "null"],
+                description: "可选，公众号微信原始ID（gh_开头，传 null 表示清空）",
               },
               accountType: {
                 type: "string",
@@ -346,12 +410,10 @@ export function registerMcpTools(server: Server) {
     };
   });
 
-  // 处理工具调用
+  // 处理工具调用（兼容客户端省略 arguments 的无参调用，如 list_accounts）
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
-    const { name, arguments: args } = request.params;
-    if (!args) {
-      throw new McpError(ErrorCode.InvalidParams, "缺少调用参数 arguments");
-    }
+    const name = request.params.name;
+    const args = (request.params.arguments ?? {}) as Record<string, any>;
 
     try {
       switch (name) {
@@ -377,9 +439,22 @@ export function registerMcpTools(server: Server) {
         }
 
         case "create_draft": {
-          const { appid, title, content, cover_image, digest, author, content_images, only_local } = args as any;
+          const {
+            appid,
+            title,
+            content,
+            cover_image,
+            digest,
+            author,
+            content_images,
+            only_local,
+            ignore_image_errors,
+          } = args;
           if (!appid || !title || !content || !cover_image) {
-            throw new McpError(ErrorCode.InvalidParams, "缺少必填参数: appid, title, content, cover_image");
+            throw new McpError(
+              ErrorCode.InvalidParams,
+              "缺少必填参数: appid, title, content, cover_image"
+            );
           }
 
           const res = await wechat.createDraft({
@@ -391,6 +466,7 @@ export function registerMcpTools(server: Server) {
             author,
             content_images,
             only_local: Boolean(only_local),
+            ignore_image_errors: Boolean(ignore_image_errors),
           });
 
           return {
@@ -404,9 +480,12 @@ export function registerMcpTools(server: Server) {
         }
 
         case "create_newspic_draft": {
-          const { appid, title, content, images, author, only_local } = args as any;
+          const { appid, title, content, images, author, only_local } = args;
           if (!appid || !title || !content || !images) {
-            throw new McpError(ErrorCode.InvalidParams, "缺少必填参数: appid, title, content, images");
+            throw new McpError(
+              ErrorCode.InvalidParams,
+              "缺少必填参数: appid, title, content, images"
+            );
           }
 
           const res = await wechat.createNewspicDraft({
@@ -429,15 +508,19 @@ export function registerMcpTools(server: Server) {
         }
 
         case "push_draft_to_wechat": {
-          const { appid, local_id, content_images } = args as any;
+          const { appid, local_id, content_images, ignore_image_errors } = args;
           if (!appid || !local_id) {
-            throw new McpError(ErrorCode.InvalidParams, "缺少必填参数: appid, local_id");
+            throw new McpError(
+              ErrorCode.InvalidParams,
+              "缺少必填参数: appid, local_id"
+            );
           }
 
           const res = await wechat.pushDraftToWechat({
             appid,
             local_id,
             content_images,
+            ignore_image_errors: Boolean(ignore_image_errors),
           });
 
           return {
@@ -451,12 +534,17 @@ export function registerMcpTools(server: Server) {
         }
 
         case "list_drafts": {
-          const { appid, offset, count } = args as any;
+          const { appid, offset, count } = args;
           if (!appid) {
             throw new McpError(ErrorCode.InvalidParams, "缺少必填参数: appid");
           }
 
-          const res = await wechat.listDrafts({ appid, offset, count });
+          const validated = validateListDraftsPagination(offset, count);
+          const res = await wechat.listDrafts({
+            appid,
+            offset: validated.offset,
+            count: validated.count,
+          });
           return {
             content: [
               {
@@ -468,9 +556,12 @@ export function registerMcpTools(server: Server) {
         }
 
         case "get_draft": {
-          const { appid, media_id } = args as any;
+          const { appid, media_id } = args;
           if (!appid || !media_id) {
-            throw new McpError(ErrorCode.InvalidParams, "缺少必填参数: appid, media_id");
+            throw new McpError(
+              ErrorCode.InvalidParams,
+              "缺少必填参数: appid, media_id"
+            );
           }
 
           const res = await wechat.getDraft({ appid, media_id });
@@ -485,9 +576,22 @@ export function registerMcpTools(server: Server) {
         }
 
         case "update_draft": {
-          const { appid, media_id, title, content, cover_image, digest, author, content_images } = args as any;
+          const {
+            appid,
+            media_id,
+            title,
+            content,
+            cover_image,
+            digest,
+            author,
+            content_images,
+            ignore_image_errors,
+          } = args;
           if (!appid || !media_id || !title || !content || !cover_image) {
-            throw new McpError(ErrorCode.InvalidParams, "缺少必填参数: appid, media_id, title, content, cover_image");
+            throw new McpError(
+              ErrorCode.InvalidParams,
+              "缺少必填参数: appid, media_id, title, content, cover_image"
+            );
           }
 
           const res = await wechat.updateDraft({
@@ -499,26 +603,34 @@ export function registerMcpTools(server: Server) {
             digest,
             author,
             content_images,
+            ignore_image_errors: Boolean(ignore_image_errors),
           });
 
           return {
             content: [
               {
                 type: "text",
-                text: JSON.stringify({
-                  success: true,
-                  message: "草稿更新成功",
-                  media_id: res.media_id,
-                }, null, 2),
+                text: JSON.stringify(
+                  {
+                    success: true,
+                    message: "草稿更新成功",
+                    media_id: res.media_id,
+                  },
+                  null,
+                  2
+                ),
               },
             ],
           };
         }
 
         case "delete_draft": {
-          const { appid, media_id } = args as any;
+          const { appid, media_id } = args;
           if (!appid || !media_id) {
-            throw new McpError(ErrorCode.InvalidParams, "缺少必填参数: appid, media_id");
+            throw new McpError(
+              ErrorCode.InvalidParams,
+              "缺少必填参数: appid, media_id"
+            );
           }
 
           const res = await wechat.deleteDraft({ appid, media_id });
@@ -526,23 +638,30 @@ export function registerMcpTools(server: Server) {
             content: [
               {
                 type: "text",
-                text: JSON.stringify({
-                  success: true,
-                  message: "草稿已成功从草稿箱删除",
-                  media_id: res.media_id,
-                }, null, 2),
+                text: JSON.stringify(
+                  {
+                    success: true,
+                    message: "草稿已成功从草稿箱删除",
+                    media_id: res.media_id,
+                  },
+                  null,
+                  2
+                ),
               },
             ],
           };
         }
 
         case "publish_draft": {
-          const { appid, media_id, local_id, publish_type, send_ignore_reprint } = args as any;
+          const { appid, media_id, local_id, publish_type, send_ignore_reprint } = args;
           if (!appid) {
             throw new McpError(ErrorCode.InvalidParams, "缺少必填参数: appid");
           }
           if (!media_id && !local_id) {
-            throw new McpError(ErrorCode.InvalidParams, "必须提供 media_id 或 local_id 之一");
+            throw new McpError(
+              ErrorCode.InvalidParams,
+              "必须提供 media_id 或 local_id 之一"
+            );
           }
 
           const res = await wechat.publishDraft({
@@ -564,9 +683,12 @@ export function registerMcpTools(server: Server) {
         }
 
         case "get_publish_status": {
-          const { appid, publish_id } = args as any;
+          const { appid, publish_id } = args;
           if (!appid || !publish_id) {
-            throw new McpError(ErrorCode.InvalidParams, "缺少必填参数: appid, publish_id");
+            throw new McpError(
+              ErrorCode.InvalidParams,
+              "缺少必填参数: appid, publish_id"
+            );
           }
 
           const res = await wechat.getPublishStatus({ appid, publish_id });
@@ -582,14 +704,14 @@ export function registerMcpTools(server: Server) {
 
         case "update_account":
         case "rename_account": {
-          const { appid, name, appsecret, originalId, accountType } = args as any;
+          const { appid, name: accountName, appsecret, originalId, accountType } = args;
           if (!appid) {
             throw new McpError(ErrorCode.InvalidParams, "缺少必填参数: appid");
           }
 
           const res = await wechat.updateAccount({
             appid,
-            name,
+            name: accountName,
             appsecret,
             originalId,
             accountType,
@@ -609,12 +731,15 @@ export function registerMcpTools(server: Server) {
           throw new McpError(ErrorCode.MethodNotFound, `未知工具: ${name}`);
       }
     } catch (err: any) {
+      if (err instanceof McpError) {
+        throw err;
+      }
       return {
         isError: true,
         content: [
           {
             type: "text",
-            text: `[微信接口错误]: ${err.message || String(err)}`,
+            text: `[微信接口错误]: ${err?.message || String(err)}`,
           },
         ],
       };

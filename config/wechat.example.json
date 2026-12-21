@@ -1,11 +1,11 @@
 {
-  "apiKey": "sk-wepost-secret-key-2026",
+  "apiKey": "replace-with-at-least-32-char-random-mcp-api-key",
   "port": 3001,
   "accounts": [
     {
       "name": "示例公众号",
       "appid": "wx1234567890abcdef",
-      "appsecret": "your_appsecret_here"
+      "appsecret": "replace-with-your-appsecret"
     }
   ]
 }

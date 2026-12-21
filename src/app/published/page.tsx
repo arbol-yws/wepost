@@ -1,48 +1,109 @@
+/**
+ * 文件职责：已发布文章列表页面（/published），
+ * 复用共享分页组件支持翻页与切账号/搜索重置第 1 页，并集成 300ms 搜索防抖与 AbortController。
+ */
 "use client";
 
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import Link from "next/link";
 import { useAccount } from "@/context/AccountContext";
 import { ArticleCard, ArticleItem } from "@/components/ArticleCard";
+import { Pagination } from "@/components/Pagination";
 import { Send, RefreshCw, Search, AlertCircle } from "lucide-react";
 
+/**
+ * 已发布文章页面组件。
+ * @returns 已发布文章列表 JSX
+ */
 export default function PublishedPage() {
   const { currentAccount, loading: accountLoading } = useAccount();
   const [articles, setArticles] = useState<ArticleItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [syncing, setSyncing] = useState(false);
-  const [search, setSearch] = useState("");
+  const [searchInput, setSearchInput] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [page, setPage] = useState(1);
+  const pageSize = 6;
+  const [pagination, setPagination] = useState({
+    total: 0,
+    totalPages: 1,
+    hasMore: false,
+  });
+  const abortRef = useRef<AbortController | null>(null);
 
+  // 搜索输入 300ms 防抖并重置回第 1 页
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(searchInput.trim());
+      setPage(1);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [searchInput]);
+
+  // 切换公众号时重置页码到第 1 页
+  useEffect(() => {
+    setPage(1);
+  }, [currentAccount?.id]);
+
+  /**
+   * 按当前账号、防抖搜索词与页码拉取已发布文章列表（带 AbortController 防乱序响应）。
+   */
   const fetchPublished = useCallback(async () => {
     if (!currentAccount) return;
+
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     setLoading(true);
     try {
       const url = new URL("/api/articles", window.location.origin);
       url.searchParams.set("accountId", currentAccount.id);
-      url.searchParams.set("type", "freepublish");
-      if (search) url.searchParams.set("search", search);
+      url.searchParams.set("stage", "published");
+      if (debouncedSearch) {
+        url.searchParams.set("search", debouncedSearch);
+      }
+      url.searchParams.set("page", String(page));
+      url.searchParams.set("pageSize", String(pageSize));
 
-      const res = await fetch(url.toString());
+      const res = await fetch(url.toString(), { signal: controller.signal });
       const data = await res.json();
       if (data.success) {
         setArticles(data.data);
+        if (data.pagination) {
+          setPagination({
+            total: data.pagination.total,
+            totalPages: Math.max(1, data.pagination.totalPages),
+            hasMore: data.pagination.hasMore,
+          });
+        }
       }
-    } catch (e) {
-      console.error("加载已发布图文失败", e);
+    } catch (e: any) {
+      if (e?.name !== "AbortError") {
+        console.error("加载已发布图文失败", e);
+      }
     } finally {
-      setLoading(false);
+      if (abortRef.current === controller) {
+        setLoading(false);
+      }
     }
-  }, [currentAccount, search]);
+  }, [currentAccount, debouncedSearch, page]);
 
   useEffect(() => {
     if (currentAccount) {
-      fetchPublished();
+      void fetchPublished();
     } else {
       setArticles([]);
+      setPagination({ total: 0, totalPages: 1, hasMore: false });
     }
+    return () => {
+      abortRef.current?.abort();
+    };
   }, [currentAccount, fetchPublished]);
 
-  // 从微信拉取同步
+  /**
+   * 触发从微信同步已发布文章与草稿列表，展示真实同步结果或错误详情。
+   */
   const handleSyncFromWechat = async () => {
     if (!currentAccount) return;
     setSyncing(true);
@@ -52,10 +113,10 @@ export default function PublishedPage() {
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
-        alert(`同步失败: ${data.message}`);
+        alert(`同步失败: ${data.message || "微信接口返回错误"}`);
       } else {
         alert(data.message || "同步完成！");
-        fetchPublished();
+        await fetchPublished();
       }
     } catch (e: any) {
       alert(`网络或接口错误: ${e.message}`);
@@ -114,14 +175,14 @@ export default function PublishedPage() {
         </div>
       </div>
 
-      {/* 搜索 */}
+      {/* 搜索框 */}
       <div className="flex items-center gap-4 mb-6">
         <div className="relative flex-1 max-w-md">
           <Search className="w-4 h-4 text-gray-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
           <input
             type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            value={searchInput}
+            onChange={(e) => setSearchInput(e.target.value)}
             placeholder="搜索已发布文章标题或作者..."
             className="w-full pl-10 pr-4 py-2 bg-white border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 transition-all shadow-sm"
           />
@@ -147,11 +208,23 @@ export default function PublishedPage() {
           </button>
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-          {articles.map((item) => (
-            <ArticleCard key={item.id} article={item} onRefresh={fetchPublished} />
-          ))}
-        </div>
+        <>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+            {articles.map((item) => (
+              <ArticleCard key={item.id} article={item} onRefresh={fetchPublished} />
+            ))}
+          </div>
+
+          <Pagination
+            page={page}
+            totalPages={pagination.totalPages}
+            total={pagination.total}
+            pageSize={pageSize}
+            loading={loading}
+            unitLabel="篇已发布文章"
+            onPageChange={setPage}
+          />
+        </>
       )}
     </div>
   );
