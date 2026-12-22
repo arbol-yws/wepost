@@ -7,7 +7,7 @@ import type { NextRequest } from "next/server";
 import {
   COOKIE_NAME,
   getAuthSecret,
-  getConfiguredMcpApiKey,
+  hasNonEmptyApiKeyHeader,
   isProductionEnv,
   verifyApiKeyEdge,
   verifySessionEdge,
@@ -35,10 +35,9 @@ export async function middleware(request: NextRequest) {
   }
 
   try {
-    // 生产环境强制校验核心密钥配置，缺失时立即 fail-fast
+    // 生产环境强制校验核心会话签名密钥配置，缺失时立即 fail-fast
     if (isProductionEnv()) {
       getAuthSecret();
-      getConfiguredMcpApiKey();
     }
 
     // 1. 优先校验 Cookie Session（常量时间 HMAC 比较）
@@ -48,11 +47,26 @@ export async function middleware(request: NextRequest) {
       return NextResponse.next();
     }
 
-    // 2. API 请求允许携带 Authorization: Bearer <key> 或 X-API-Key 鉴权
+    // 2. API Key 管理接口严格要求管理员 Session Cookie，禁止使用 API Key 调用
+    if (pathname === "/api/api-keys" || pathname.startsWith("/api/api-keys/")) {
+      return NextResponse.json(
+        {
+          success: false,
+          code: "admin_auth_required",
+          message: "未授权：请先登录管理后台后再管理 API Key",
+        },
+        { status: 401 }
+      );
+    }
+
+    // 3. 其余开放 API 请求允许携带 Authorization: Bearer <key> 或 X-API-Key 鉴权：
+    //    - 命中环境变量静态密钥直接放行；
+    //    - 携带非空候选 Key 则交由 Node.js Route Handler 执行 Prisma 数据库 ApiKey 哈希校验；
+    //    - 未提供任何凭证则在边缘层直接拒绝 401。
     if (pathname.startsWith("/api/")) {
       const authHeader =
         request.headers.get("authorization") || request.headers.get("x-api-key");
-      if (verifyApiKeyEdge(authHeader)) {
+      if (verifyApiKeyEdge(authHeader) || hasNonEmptyApiKeyHeader(authHeader)) {
         return NextResponse.next();
       }
 

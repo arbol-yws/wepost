@@ -103,27 +103,38 @@ app.get(["/health", "/"], (_req: Request, res: Response) => {
 });
 
 /**
- * API Key 鉴权中间件：默认仅接受请求头传递密钥，可通过 MCP_ALLOW_QUERY_AUTH=true 临时开启兼容过渡。
+ * API Key 鉴权中间件：优先匹配数据库管理的多把 API Key，同时兼容环境变量 MCP_API_KEY；
+ * 默认仅接受请求头传递密钥，可通过 MCP_ALLOW_QUERY_AUTH=true 临时开启兼容过渡。
  * @param req Express 请求对象
  * @param res Express 响应对象
  * @param next 下一步中间件回调
  */
-const authMiddleware = (req: Request, res: Response, next: NextFunction) => {
-  const providedKey = extractMcpAuthKey(req);
+const authMiddleware = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const providedKey = extractMcpAuthKey(req);
+    const isValid = await configManager.validateApiKeyAsync(providedKey);
 
-  if (!configManager.validateApiKey(providedKey)) {
-    console.warn(
-      `[MCP Auth] 鉴权失败: IP=${req.ip || req.socket.remoteAddress}, path=${req.path}`
-    );
-    res.status(401).json({
-      code: "unauthorized",
-      error: "Unauthorized",
-      message:
-        "无效或缺失 API Key。请在请求头设置 Authorization: Bearer <key> 或 X-API-Key: <key>",
+    if (!isValid) {
+      console.warn(
+        `[MCP Auth] 鉴权失败: IP=${req.ip || req.socket.remoteAddress}, path=${req.path}`
+      );
+      res.status(401).json({
+        code: "unauthorized",
+        error: "Unauthorized",
+        message:
+          "无效或缺失 API Key。请在请求头设置 Authorization: Bearer <key> 或 X-API-Key: <key>",
+      });
+      return;
+    }
+    next();
+  } catch (err: any) {
+    console.error("[MCP Auth] 鉴权校验异常:", err?.message || err);
+    res.status(500).json({
+      code: "auth_internal_error",
+      error: "Internal Server Error",
+      message: "API Key 鉴权服务暂不可用",
     });
-    return;
   }
-  next();
 };
 
 const sessions = new Map<string, ActiveSession>();
@@ -322,7 +333,13 @@ const httpServer = app.listen(config.port, config.host, () => {
   console.log(`📡 监听地址: http://${config.host}:${config.port}`);
   console.log(`⚡ Streamable HTTP 端点: http://${config.host}:${config.port}/mcp`);
   console.log(`🔗 HTTP+SSE 端点: http://${config.host}:${config.port}/sse`);
-  console.log(`🔑 认证 API Key (已脱敏): ${maskApiKey(config.apiKey)}`);
+  console.log(
+    `🔑 鉴权模式: 数据库 API Key 优先${
+      config.apiKey
+        ? ` + 静态 MCP_API_KEY 兼容 (${maskApiKey(config.apiKey)})`
+        : "（未配置静态 MCP_API_KEY）"
+    }`
+  );
   console.log(
     `🌐 CORS 允许来源: ${
       config.corsOrigins.length > 0 ? config.corsOrigins.join(", ") : "(未开启跨域)"

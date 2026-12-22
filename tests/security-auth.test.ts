@@ -73,7 +73,7 @@ test("Node 与 Edge 常量时间比较函数应准确判定等值并拒绝空值
   assert.equal(constantTimeEqualEdge("", ""), false);
 });
 
-test("生产环境缺失 ADMIN_PASSWORD / AUTH_SECRET / MCP_API_KEY 时应立即 fail-fast 报错", async () => {
+test("生产环境缺失 ADMIN_PASSWORD / AUTH_SECRET 时应立即 fail-fast 报错，缺失 MCP_API_KEY 时默认拒绝且不阻塞启动", async () => {
   await withEnv(
     {
       NODE_ENV: "production",
@@ -84,11 +84,15 @@ test("生产环境缺失 ADMIN_PASSWORD / AUTH_SECRET / MCP_API_KEY 时应立即
     async () => {
       assert.throws(() => getAdminPassword(), /ADMIN_PASSWORD/);
       assert.throws(() => getAuthSecret(), /AUTH_SECRET/);
-      assert.throws(() => getMcpApiKey(), /MCP_API_KEY/);
+      // MCP_API_KEY 可选（支持数据库管理 API Key），但未配置时必须默认拒绝
+      assert.equal(getMcpApiKey(), "");
+      assert.equal(verifyApiKey("any-random-key"), false);
+      assert.equal(verifyApiKeyEdge("any-random-key"), false);
 
       const configManager = ConfigManager.getInstance();
       configManager.reloadConfig();
-      assert.throws(() => configManager.assertProductionSecurity(), /MCP_API_KEY/);
+      assert.doesNotThrow(() => configManager.assertProductionSecurity());
+      assert.equal(configManager.validateApiKey("any-random-key"), false);
     }
   );
   ConfigManager.getInstance().reloadConfig();

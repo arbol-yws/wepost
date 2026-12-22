@@ -98,3 +98,18 @@ model PublishTask {
   @@index([articleId, createdAt(sort: Desc)])
   @@index([accountId, status])
 }
+
+model ApiKey {
+  id         String    @id @default(cuid())
+  name       String
+  keyPrefix  String
+  keyHash    String    @unique
+  isActive   Boolean   @default(true)
+  lastUsedAt DateTime?
+  expiresAt  DateTime?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+
+  @@index([isActive, expiresAt])
+  @@index([createdAt(sort: Desc)])
+}

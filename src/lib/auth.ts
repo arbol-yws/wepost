@@ -9,10 +9,12 @@ import {
   SESSION_MAX_AGE,
   getAuthSecret,
   getConfiguredMcpApiKey,
+  getOptionalMcpApiKey,
   isProductionEnv,
 } from "./auth-edge";
+import { verifyApiKey as verifyUnifiedApiKey } from "./api-key";
 
-export { COOKIE_NAME, SESSION_MAX_AGE, getAuthSecret, isProductionEnv };
+export { COOKIE_NAME, SESSION_MAX_AGE, getAuthSecret, getOptionalMcpApiKey, isProductionEnv };
 
 /** 非生产开发环境的临时管理员密码（严禁用于生产环境） */
 const DEV_FALLBACK_ADMIN_PASSWORD = "wepost-dev-local-password";
@@ -219,30 +221,66 @@ function extractCookieFromRequest(request: Request, name: string): string | null
 }
 
 /**
- * 受保护 API Route Handler 入口统一的纵深鉴权函数。
- * 优先校验会话 Cookie，其次校验 Authorization / X-API-Key 请求头。
+ * 仅允许管理后台登录 Session 鉴权的入口（用于 API Key 管理等敏感管理员操作）。
+ * 禁止使用 API Key 本身调用管理接口，防止单把泄漏密钥提权签发或吊销其他密钥。
  * @param request 进入 Route Handler 的请求对象
- * @returns 鉴权通过返回 null；鉴权失败或服务端密钥缺失时返回标准错误 NextResponse
+ * @returns 鉴权通过返回 null；否则返回 401/500 错误响应
  */
-export async function requireAuth(request: Request): Promise<NextResponse | null> {
+export async function requireAdminAuth(request: Request): Promise<NextResponse | null> {
   try {
-    // 1. 优先校验管理后台 Session Cookie
+    if (isProductionEnv()) {
+      getAuthSecret();
+    }
+
     const sessionToken = extractCookieFromRequest(request, COOKIE_NAME);
     if (sessionToken && (await verifySession(sessionToken))) {
       return null;
     }
 
-    // 2. 其次校验请求头中的 Bearer Token 或 X-API-Key
-    const authHeader =
-      request.headers.get("authorization") || request.headers.get("x-api-key");
-    if (authHeader && verifyApiKey(authHeader)) {
+    return NextResponse.json(
+      {
+        success: false,
+        code: "admin_auth_required",
+        message: "未授权：请先登录管理后台后再管理 API Key",
+      },
+      { status: 401 }
+    );
+  } catch (error: any) {
+    return NextResponse.json(
+      {
+        success: false,
+        code: "server_misconfigured",
+        message: error?.message || "服务端安全配置缺失，请联系管理员检查环境变量",
+      },
+      { status: 500 }
+    );
+  }
+}
+
+/**
+ * 受保护 API Route Handler 入口统一的纵深鉴权函数。
+ * 优先校验会话 Cookie，其次通过统一 API Key 鉴权校验数据库 ApiKey 表与兼容环境变量 MCP_API_KEY。
+ * @param request 进入 Route Handler 的请求对象
+ * @returns 鉴权通过返回 null；鉴权失败或服务端密钥缺失时返回标准错误 NextResponse
+ */
+export async function requireAuth(request: Request): Promise<NextResponse | null> {
+  try {
+    // 1. 生产环境优先校验 Session 签名密钥配置，避免核心安全配置缺失被掩盖
+    if (isProductionEnv()) {
+      getAuthSecret();
+    }
+
+    // 2. 优先校验管理后台 Session Cookie
+    const sessionToken = extractCookieFromRequest(request, COOKIE_NAME);
+    if (sessionToken && (await verifySession(sessionToken))) {
       return null;
     }
 
-    // 3. 生产环境即便是匿名请求也校验核心密钥配置，避免配置缺失被掩盖
-    if (isProductionEnv()) {
-      getAuthSecret();
-      getMcpApiKey();
+    // 3. 其次校验请求头中的 Bearer Token 或 X-API-Key（数据库 ApiKey 优先 + MCP_API_KEY 兼容）
+    const authHeader =
+      request.headers.get("authorization") || request.headers.get("x-api-key");
+    if (authHeader && (await verifyUnifiedApiKey(authHeader))) {
+      return null;
     }
 
     return NextResponse.json(

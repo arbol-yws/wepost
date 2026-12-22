@@ -37,19 +37,33 @@ export function getAuthSecret(): string {
 }
 
 /**
- * 获取配置的服务端 MCP/API 访问密钥。
- * 生产环境缺失 MCP_API_KEY 时立即 fail-fast 抛出异常；非生产环境未配置时返回空字符串（默认拒绝）。
+ * 获取可选的环境变量 MCP_API_KEY（未配置时返回空字符串，用于向下兼容静态密钥部署）。
+ * 当环境变量未配置时，服务端会依赖数据库 ApiKey 表执行鉴权，均未命中则默认拒绝。
+ * @returns API Key 字符串或空字符串
+ */
+export function getOptionalMcpApiKey(): string {
+  return process.env.MCP_API_KEY?.trim() || "";
+}
+
+/**
+ * 获取配置的服务端 MCP/API 访问密钥（兼容旧调用签名；未配置时返回空字符串，默认拒绝）。
  * @returns API Key 字符串
  */
 export function getConfiguredMcpApiKey(): string {
-  const configured = process.env.MCP_API_KEY?.trim();
-  if (configured) {
-    return configured;
+  return getOptionalMcpApiKey();
+}
+
+/**
+ * 判断请求头是否携带了非空的 API Key 候选值（用于 Edge 中间件决定是否交由 Node Route Handler 查询数据库校验）。
+ * @param providedHeader 请求头中的 Authorization 或 X-API-Key 值
+ * @returns 包含非空密钥候选值返回 true
+ */
+export function hasNonEmptyApiKeyHeader(providedHeader?: string | null): boolean {
+  if (!providedHeader || typeof providedHeader !== "string") {
+    return false;
   }
-  if (isProductionEnv()) {
-    throw new Error("生产环境缺失必填环境变量 MCP_API_KEY，拒绝执行 API Key 鉴权");
-  }
-  return "";
+  const cleanKey = providedHeader.replace(/^Bearer\s+/i, "").trim();
+  return cleanKey.length > 0;
 }
 
 /**
@@ -161,7 +175,7 @@ export async function verifySessionEdge(token?: string | null): Promise<boolean>
  * @returns 校验通过返回 true，否则返回 false
  */
 export function verifyApiKeyEdge(providedHeader?: string | null): boolean {
-  const configuredKey = getConfiguredMcpApiKey();
+  const configuredKey = getOptionalMcpApiKey();
   if (!configuredKey || !providedHeader) {
     return false;
   }

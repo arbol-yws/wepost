@@ -7,6 +7,7 @@ import fs from "fs";
 import path from "path";
 import dotenv from "dotenv";
 import { constantTimeCompare, isProductionEnv } from "../lib/auth";
+import { verifyApiKey as verifyUnifiedApiKey } from "../lib/api-key";
 
 dotenv.config();
 
@@ -214,12 +215,13 @@ export class ConfigManager {
   }
 
   /**
-   * 校验生产环境必填安全配置：生产环境缺失 MCP_API_KEY 时立即 fail-fast 抛错。
+   * 校验生产环境安全配置：支持使用数据库管理的多把 API Key（默认拒绝所有未授权请求），
+   * 当未配置静态 MCP_API_KEY 时打印安全提示，不再强制阻塞仅使用数据库 API Key 的生产部署。
    */
   public assertProductionSecurity(): void {
     if (isProductionEnv() && !this.config.apiKey) {
-      throw new Error(
-        "生产环境缺失必填环境变量 MCP_API_KEY，MCP 服务拒绝启动（已禁止无密钥免鉴权运行）"
+      console.log(
+        "[MCP Auth] 未配置静态环境变量 MCP_API_KEY，将仅使用数据库 ApiKey 鉴权（无有效密钥时默认拒绝访问）"
       );
     }
   }
@@ -253,7 +255,7 @@ export class ConfigManager {
   }
 
   /**
-   * 使用常量时间比较校验调用方传入的 API Key。
+   * 同步校验调用方传入的静态 API Key（环境变量或配置文件）。
    * 彻底移除空 Key 自动放行逻辑：未配置 apiKey 时一律拒绝（除非在非生产环境显式开启 ALLOW_INSECURE_MCP_NO_AUTH=true）。
    * @param providedKey 调用方请求头传入的密钥（支持 Bearer 前缀）
    * @returns 校验通过返回 true，否则返回 false
@@ -276,5 +278,22 @@ export class ConfigManager {
     }
 
     return constantTimeCompare(cleanKey, this.config.apiKey);
+  }
+
+  /**
+   * 统一异步校验 MCP 请求 API Key：
+   * 1) 优先匹配数据库 ApiKey 表（活跃且未过期，自动更新 lastUsedAt）；
+   * 2) 其次常量时间比对环境变量 MCP_API_KEY 或静态配置 apiKey；
+   * 3) 均未配置有效密钥时默认拒绝（绝不裸奔放行）。
+   * @param providedKey 调用方请求头传入的密钥（支持 Bearer 前缀）
+   * @returns 校验通过返回 true，否则返回 false
+   */
+  public async validateApiKeyAsync(providedKey?: string | null): Promise<boolean> {
+    if (await verifyUnifiedApiKey(providedKey)) {
+      return true;
+    }
+
+    // 兼容 config/wechat.json 中的静态 apiKey 或非生产显式免鉴权调试开关
+    return this.validateApiKey(providedKey);
   }
 }
