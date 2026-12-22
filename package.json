@@ -1,7 +1,23 @@
 {
   "name": "wepost",
-  "version": "0.1.0",
-  "private": true,
+  "version": "0.2.0",
+  "description": "Self-hosted WeChat Official Account multi-account publishing console & Model Context Protocol (MCP) server for drafting, image hosting, and publishing.",
+  "license": "MIT",
+  "author": "arbol-yws",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/arbol-yws/wepost.git"
+  },
+  "keywords": [
+    "wechat",
+    "mp",
+    "mcp",
+    "model-context-protocol",
+    "nextjs",
+    "prisma",
+    "publishing",
+    "drafts"
+  ],
   "scripts": {
     "dev": "next dev",
     "build": "next build",

@@ -160,10 +160,10 @@ export class WechatClient {
    * 分页获取微信公众号已发布图文列表（freepublish/batchget）。
    * @param offset 起始偏移量（从 0 开始）
    * @param count 单页数量（1~20）
-   * @param noContent 1 表示不返回正文，0 表示返回正文
+   * @param noContent 1 表示不返回正文仅返回列表元数据与永久链接（默认），0 表示返回正文
    * @returns 微信已发布图文分页响应数据
    */
-  async getPublishedList(offset = 0, count = 20, noContent = 0) {
+  async getPublishedList(offset = 0, count = 20, noContent = 1) {
     return this.callWechat(async (token) => {
       const res = await axios.post(
         `https://api.weixin.qq.com/cgi-bin/freepublish/batchget?access_token=${token}`,
@@ -174,6 +174,11 @@ export class WechatClient {
         },
         { timeout: WECHAT_JSON_TIMEOUT_MS }
       );
+      if (res.data?.errcode === 48001) {
+        throw new Error(
+          "微信官方接口权限不足 [48001: api unauthorized]：该公众号为个人主体或未认证账号，微信官方限制发布能力接口 (freepublish) 仅对企业/组织认证公众号开放。"
+        );
+      }
       assertWechatResponseOk("获取已发布图文列表", res.data);
       return res.data;
     });

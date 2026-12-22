@@ -94,7 +94,7 @@ export function registerMcpTools(
               },
               author: {
                 type: "string",
-                description: "作者署名，默认为'社长'",
+                description: "作者署名（可选，留空时读取环境变量 DEFAULT_AUTHOR，未设置则为空）",
               },
               content_images: {
                 type: "array",
@@ -145,7 +145,7 @@ export function registerMcpTools(
               },
               author: {
                 type: "string",
-                description: "作者署名，默认为'社长'",
+                description: "作者署名（可选，留空时读取环境变量 DEFAULT_AUTHOR，未设置则为空）",
               },
               only_local: {
                 type: "boolean",
@@ -190,6 +190,34 @@ export function registerMcpTools(
         {
           name: "list_drafts",
           description: "列出目标公众号的草稿列表（分页拉取，offset >= 0 且 1 <= count <= 20）",
+          inputSchema: {
+            type: "object",
+            properties: {
+              appid: {
+                type: "string",
+                description: "目标公众号的 AppID",
+              },
+              offset: {
+                type: "integer",
+                minimum: 0,
+                description: "偏移量，必须 >= 0，默认 0",
+                default: 0,
+              },
+              count: {
+                type: "integer",
+                minimum: 1,
+                maximum: 20,
+                description: "返回数量，必须为 1~20，默认 20",
+                default: 20,
+              },
+            },
+            required: ["appid"],
+          },
+        },
+        {
+          name: "list_published_articles",
+          description:
+            "增量拉取目标公众号已成功发布的图文文章列表（仅拉取列表元数据与永久公开长效链接 article_url/url，不拉正文详情；offset >= 0 且 1 <= count <= 20，需企业/组织认证公众号权限）",
           inputSchema: {
             type: "object",
             properties: {
@@ -265,7 +293,7 @@ export function registerMcpTools(
               },
               author: {
                 type: "string",
-                description: "作者署名，默认为'社长'",
+                description: "作者署名（可选，留空时读取环境变量 DEFAULT_AUTHOR，未设置则为空）",
               },
               content_images: {
                 type: "array",
@@ -541,6 +569,28 @@ export function registerMcpTools(
 
           const validated = validateListDraftsPagination(offset, count);
           const res = await wechat.listDrafts({
+            appid,
+            offset: validated.offset,
+            count: validated.count,
+          });
+          return {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify(res, null, 2),
+              },
+            ],
+          };
+        }
+
+        case "list_published_articles": {
+          const { appid, offset, count } = args;
+          if (!appid) {
+            throw new McpError(ErrorCode.InvalidParams, "缺少必填参数: appid");
+          }
+
+          const validated = validateListDraftsPagination(offset, count);
+          const res = await wechat.listPublishedArticles({
             appid,
             offset: validated.offset,
             count: validated.count,

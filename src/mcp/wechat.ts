@@ -44,6 +44,14 @@ export interface ConfiguredAccountSummary {
 }
 
 /**
+ * 读取全局默认作者署名（来自环境变量 DEFAULT_AUTHOR，未设置时返回空字符串）。
+ * @returns 默认作者署名字符串
+ */
+export function getDefaultAuthor(): string {
+  return process.env.DEFAULT_AUTHOR?.trim() || "";
+}
+
+/**
  * 微信公众号 MCP 核心业务服务单例。
  */
 export class WeChatService {
@@ -354,7 +362,7 @@ export class WeChatService {
       title,
       content,
       cover_image,
-      author = "社长",
+      author = getDefaultAuthor(),
       content_images,
       only_local = false,
       ignore_image_errors = false,
@@ -466,7 +474,14 @@ export class WeChatService {
     message: string;
     only_local?: boolean;
   }> {
-    const { appid, title, content, images, author = "社长", only_local = false } = params;
+    const {
+      appid,
+      title,
+      content,
+      images,
+      author = getDefaultAuthor(),
+      only_local = false,
+    } = params;
     if (!images || !Array.isArray(images) || images.length === 0) {
       throw new Error("小绿书（贴图）消息至少需要提供 1 张图片，上限 20 张");
     }
@@ -669,7 +684,7 @@ export class WeChatService {
         payload = {
           article_type: "newspic",
           title: article.title.slice(0, 32),
-          author: article.author || "社长",
+          author: article.author || getDefaultAuthor(),
           digest: nextDigest,
           content: article.contentHtml,
           image_info: {
@@ -697,7 +712,7 @@ export class WeChatService {
 
         payload = {
           title: article.title,
-          author: article.author || "社长",
+          author: article.author || getDefaultAuthor(),
           digest: nextDigest,
           content: processedContent,
           thumb_media_id: thumbMediaId,
@@ -909,6 +924,113 @@ export class WeChatService {
   }
 
   /**
+   * 2.1 list_published_articles — 增量拉取已发布文章列表（仅列表元数据与永久链接，不拉正文详情）。
+   * @param params 分页查询参数
+   * @returns 已发布文章列表及永久链接
+   */
+  public async listPublishedArticles(params: {
+    appid: string;
+    offset?: number;
+    count?: number;
+  }) {
+    const { appid, offset = 0, count = 20 } = params;
+    const account = await this.getAccount(appid);
+
+    const data = await this.callWechat(appid, async (token) => {
+      const res = await axios.post(
+        `https://api.weixin.qq.com/cgi-bin/freepublish/batchget?access_token=${token}`,
+        {
+          offset,
+          count: Math.min(Math.max(1, count), 20),
+          no_content: 1,
+        },
+        { timeout: WECHAT_JSON_TIMEOUT_MS }
+      );
+      if (res.data?.errcode === 48001) {
+        throw new Error(
+          "微信官方接口权限限制 [48001 api unauthorized]：该公众号为个人主体或未认证账号，微信官方限制发布能力接口 (freepublish) 仅面向企业/组织认证公众号开放。"
+        );
+      }
+      assertWechatResponseOk("获取已发布文章列表", res.data);
+      return res.data;
+    });
+
+    const items = Array.isArray(data.item) ? data.item : [];
+    const publishedList = [];
+
+    for (const it of items) {
+      const articleId = String(it.article_id || "");
+      if (!articleId) continue;
+      const newsItems = Array.isArray(it.content?.news_item)
+        ? it.content.news_item
+        : it.article_title
+        ? [it.article_title]
+        : [];
+      const firstArticle = newsItems[0] || {};
+      const publishedTime = it.update_time ? new Date(it.update_time * 1000) : new Date();
+      const inferredType =
+        firstArticle.article_type === "newspic" || firstArticle.image_info ? "newspic" : "news";
+
+      const existing = await prisma.article.findFirst({
+        where: {
+          accountId: account.id,
+          articleIndex: 0,
+          OR: [{ publishedArticleId: articleId }, { mediaId: articleId }],
+        },
+      });
+
+      if (existing) {
+        if (firstArticle.url && !existing.wechatUrl) {
+          await prisma.article.update({
+            where: { id: existing.id },
+            data: {
+              wechatUrl: firstArticle.url,
+              publishedArticleId: articleId,
+              syncStatus: "published",
+            },
+          });
+        }
+      } else {
+        await prisma.article.create({
+          data: {
+            accountId: account.id,
+            mediaId: articleId,
+            publishedArticleId: articleId,
+            publishMode: "freepublish",
+            articleIndex: 0,
+            title: firstArticle.title || "已发布文章",
+            author: firstArticle.author || null,
+            digest: firstArticle.digest || null,
+            contentHtml: "",
+            contentSourceUrl: firstArticle.content_source_url || null,
+            coverImageUrl: null,
+            thumbMediaId: firstArticle.thumb_media_id || null,
+            articleType: inferredType,
+            syncStatus: "published",
+            wechatUrl: firstArticle.url || null,
+            publishedAt: publishedTime,
+          },
+        });
+      }
+
+      publishedList.push({
+        article_id: articleId,
+        title: firstArticle.title || "已发布文章",
+        author: firstArticle.author || undefined,
+        digest: firstArticle.digest || undefined,
+        url: firstArticle.url || undefined,
+        update_time: publishedTime.toISOString(),
+      });
+    }
+
+    return {
+      total_count: data.total_count || 0,
+      item_count: data.item_count || publishedList.length,
+      articles: publishedList,
+    };
+  }
+
+  /**
    * 3. get_draft — 读取指定 media_id 的微信草稿详情。
    * @param params 查询参数
    * @returns 草稿标题、正文、封面 ID 及作者摘要
@@ -964,7 +1086,7 @@ export class WeChatService {
       title,
       content,
       cover_image,
-      author = "社长",
+      author = getDefaultAuthor(),
       content_images,
       ignore_image_errors = false,
     } = params;
