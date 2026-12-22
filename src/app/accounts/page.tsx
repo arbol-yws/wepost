@@ -1,7 +1,6 @@
 /**
- * 文件职责：微信公众号授权管理页面（/accounts），
- * 展示脱敏后的账号与密钥配置状态、加载错误态与「重新加载」按钮，
- * 支持绑定新公众号、留空保留原密钥的编辑更新及带 res.ok 严格校验的删除操作。
+ * 文件职责：微信公众号授权管理页面（/accounts），采用 Editorial + Modern SaaS 视觉，
+ * 展示脱敏后的账号与密钥配置状态，支持绑定新公众号、留空保留原密钥的编辑更新及安全删除。
  */
 "use client";
 
@@ -12,18 +11,15 @@ import {
   Plus,
   Trash2,
   CheckCircle2,
-  Key,
+  Building2,
   Shield,
   ExternalLink,
   RefreshCw,
   Pencil,
   AlertCircle,
+  X,
 } from "lucide-react";
 
-/**
- * 公众号授权管理页面组件。
- * @returns 公众号管理页面 JSX
- */
 export default function AccountsPage() {
   const {
     accounts,
@@ -44,7 +40,6 @@ export default function AccountsPage() {
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
 
-  // 修改/改名模态框状态
   const [editModalOpen, setEditModalOpen] = useState(false);
   const [editId, setEditId] = useState("");
   const [editAppid, setEditAppid] = useState("");
@@ -56,10 +51,6 @@ export default function AccountsPage() {
   const [editError, setEditError] = useState("");
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
-  /**
-   * 打开编辑弹窗并预填当前公众号非敏感配置。
-   * @param acc 目标公众号安全 DTO
-   */
   const openEditModal = (acc: Account) => {
     setEditId(acc.id);
     setEditAppid(acc.appid);
@@ -71,10 +62,6 @@ export default function AccountsPage() {
     setEditModalOpen(true);
   };
 
-  /**
-   * 提交公众号信息更新（appsecret 留空表示不修改原密钥）。
-   * @param e 表单提交事件
-   */
   const handleUpdateAccount = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editName.trim()) {
@@ -110,10 +97,6 @@ export default function AccountsPage() {
     }
   };
 
-  /**
-   * 提交绑定新公众号配置。
-   * @param e 表单提交事件
-   */
   const handleAddAccount = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg("");
@@ -151,15 +134,10 @@ export default function AccountsPage() {
     }
   };
 
-  /**
-   * 删除指定公众号配置（带统一确认弹窗与 res.ok 严格校验）。
-   * @param id 公众号内部 ID
-   * @param accName 公众号名称
-   */
   const handleDelete = async (id: string, accName: string) => {
     const confirmed = await confirm({
       title: "移除公众号配置",
-      message: `确定要移除公众号【${accName}】吗？移除后该账号在本地的关联草稿记录也将一并清理。`,
+      message: `确定要移除公众号「${accName}」吗？移除后该账号在本地的关联草稿记录也将一并清理。`,
       confirmText: "确认移除",
       danger: true,
     });
@@ -174,7 +152,7 @@ export default function AccountsPage() {
         return;
       }
       await refreshAccounts();
-      toast.success(`公众号【${accName}】已移除`);
+      toast.success(`公众号「${accName}」已移除`);
     } catch (e: any) {
       toast.error(`删除失败: ${e?.message || "网络异常"}`);
     } finally {
@@ -185,18 +163,23 @@ export default function AccountsPage() {
   return (
     <div className="max-w-5xl mx-auto">
       {/* 头部 */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-6 border-b border-gray-200 mb-8">
+      <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4 pb-6 border-b border-zinc-200/80 mb-7">
         <div>
-          <h1 className="text-2xl font-bold text-gray-900">公众号授权管理</h1>
-          <p className="text-xs text-gray-500 mt-1">
-            管理所有绑定的公众号凭据与授权状态，支持多账号独立隔离与随时切换
+          <h1 className="text-2xl font-semibold text-zinc-900 tracking-tight">
+            公众号管理
+          </h1>
+          <p className="text-[13px] text-zinc-500 mt-1.5">
+            管理已绑定的微信公众号开发者凭据与工作区隔离状态，所有密钥均脱敏存储。
           </p>
         </div>
 
         <button
           type="button"
-          onClick={() => setModalOpen(true)}
-          className="inline-flex items-center gap-2 px-4 py-2 bg-emerald-600 rounded-xl text-sm font-medium text-white hover:bg-emerald-700 transition-colors shadow-sm self-start sm:self-auto"
+          onClick={() => {
+            setErrorMsg("");
+            setModalOpen(true);
+          }}
+          className="inline-flex items-center gap-1.5 px-4 py-2.5 bg-emerald-700 hover:bg-emerald-800 rounded-xl text-sm font-medium text-white transition-colors shadow-sm self-start sm:self-auto"
         >
           <Plus className="w-4 h-4" /> 绑定新公众号
         </button>
@@ -204,70 +187,78 @@ export default function AccountsPage() {
 
       {/* 公众号卡片列表 / 加载态 / 错误态 */}
       {loading ? (
-        <div className="p-16 text-center text-gray-400 text-sm">正在加载公众号列表...</div>
+        <div className="editorial-card rounded-2xl p-16 text-center text-zinc-400 text-sm">
+          正在加载公众号列表...
+        </div>
       ) : error ? (
-        <div className="bg-white rounded-2xl border border-red-200 p-12 text-center mb-10">
-          <AlertCircle className="w-10 h-10 text-red-500 mx-auto mb-3" />
-          <h3 className="text-base font-semibold text-gray-800 mb-1">加载公众号列表失败</h3>
-          <p className="text-xs text-red-600 mb-5 max-w-md mx-auto">{error}</p>
+        <div className="editorial-card rounded-2xl border-rose-200/80 p-12 text-center mb-8">
+          <AlertCircle className="w-9 h-9 text-rose-600 mx-auto mb-3" />
+          <h3 className="text-sm font-semibold text-zinc-900 mb-1">加载公众号列表失败</h3>
+          <p className="text-xs text-rose-700 mb-5 max-w-md mx-auto">{error}</p>
           <button
             type="button"
             onClick={() => void refreshAccounts()}
-            className="inline-flex items-center gap-1.5 px-4 py-2 bg-emerald-600 text-white rounded-xl text-xs font-medium hover:bg-emerald-700"
+            className="inline-flex items-center gap-1.5 px-4 py-2 bg-emerald-700 text-white rounded-xl text-xs font-medium hover:bg-emerald-800"
           >
             <RefreshCw className="w-3.5 h-3.5" /> 重新加载
           </button>
         </div>
       ) : accounts.length === 0 ? (
-        <div className="bg-white rounded-2xl border border-dashed border-gray-300 p-16 text-center mb-12">
-          <Key className="w-12 h-12 text-gray-300 mx-auto mb-3" />
-          <h3 className="text-base font-semibold text-gray-700 mb-1">尚未添加任何公众号</h3>
-          <p className="text-xs text-gray-400 mb-5 max-w-sm mx-auto">
-            通过填写微信公众平台的 AppID 与 AppSecret，即可将公众号接入本系统进行自动化管理与推流。
+        <div className="editorial-card rounded-2xl border-dashed border-zinc-300/90 p-14 text-center mb-8">
+          <div className="w-12 h-12 rounded-2xl bg-zinc-100 text-zinc-500 flex items-center justify-center mx-auto mb-3.5">
+            <Building2 className="w-5 h-5" />
+          </div>
+          <h3 className="text-base font-semibold text-zinc-900 mb-1.5">
+            尚未绑定任何公众号
+          </h3>
+          <p className="text-xs text-zinc-500 mb-6 max-w-sm mx-auto leading-relaxed">
+            填写微信公众平台的 AppID 与 AppSecret 后，即可在 Web 后台与 MCP 中统一管理该账号的草稿与发布。
           </p>
           <button
             type="button"
             onClick={() => setModalOpen(true)}
-            className="inline-flex items-center gap-1.5 px-4 py-2 bg-emerald-600 text-white rounded-lg text-xs font-medium hover:bg-emerald-700"
+            className="inline-flex items-center gap-1.5 px-4 py-2 bg-emerald-700 text-white rounded-xl text-xs font-medium hover:bg-emerald-800 transition-colors"
           >
-            <Plus className="w-3.5 h-3.5" /> 立即接入第一个公众号
+            <Plus className="w-3.5 h-3.5" /> 绑定第一个公众号
           </button>
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-12">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-5 mb-8">
           {accounts.map((acc) => {
             const isSelected = currentAccount?.id === acc.id;
             return (
               <div
                 key={acc.id}
-                className={`bg-white rounded-xl border p-6 transition-all ${
-                  isSelected
-                    ? "border-emerald-500 ring-2 ring-emerald-500/10 shadow-sm"
-                    : "border-gray-200 hover:border-gray-300 shadow-sm"
+                className={`editorial-card editorial-card-hover rounded-2xl p-6 ${
+                  isSelected ? "ring-2 ring-emerald-600/20 border-emerald-600/40" : ""
                 }`}
               >
-                <div className="flex items-start justify-between mb-4">
-                  <div className="flex items-center gap-3">
-                    <div className="w-11 h-11 rounded-xl bg-emerald-100/70 text-emerald-700 flex items-center justify-center font-bold text-lg">
+                <div className="flex items-start justify-between gap-3 mb-5">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-11 h-11 rounded-xl bg-emerald-50 text-emerald-800 ring-1 ring-inset ring-emerald-600/15 flex items-center justify-center font-semibold text-base flex-shrink-0">
                       {acc.name.slice(0, 1)}
                     </div>
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <h3 className="font-semibold text-gray-900 text-base">{acc.name}</h3>
-                        <span className="px-2 py-0.5 rounded text-[11px] font-medium bg-gray-100 text-gray-600">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <h3 className="font-semibold text-zinc-900 text-[15px] tracking-tight truncate">
+                          {acc.name}
+                        </h3>
+                        <span className="px-2 py-0.5 rounded-md text-[11px] font-medium bg-zinc-100 text-zinc-700 border border-zinc-200/70">
                           {acc.accountType === "service" ? "服务号" : "订阅号"}
                         </span>
                       </div>
-                      <p className="text-xs text-gray-400 font-mono mt-0.5">{acc.appid}</p>
+                      <p className="text-xs text-zinc-400 font-mono mt-0.5 truncate">
+                        {acc.appid}
+                      </p>
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-1">
+                  <div className="flex items-center gap-1 flex-shrink-0">
                     <button
                       type="button"
                       onClick={() => openEditModal(acc)}
-                      className="text-gray-400 hover:text-emerald-600 p-1.5 rounded-lg hover:bg-emerald-50 transition-colors"
-                      title="修改公众号名称与配置"
+                      className="text-zinc-400 hover:text-zinc-900 p-1.5 rounded-lg hover:bg-zinc-100 transition-colors"
+                      title="修改公众号配置"
                     >
                       <Pencil className="w-4 h-4" />
                     </button>
@@ -275,7 +266,7 @@ export default function AccountsPage() {
                       type="button"
                       disabled={deletingId === acc.id}
                       onClick={() => handleDelete(acc.id, acc.name)}
-                      className="text-gray-400 hover:text-red-500 p-1.5 rounded-lg hover:bg-red-50 transition-colors disabled:opacity-40"
+                      className="text-zinc-400 hover:text-rose-700 p-1.5 rounded-lg hover:bg-rose-50 transition-colors disabled:opacity-40"
                       title="移除公众号"
                     >
                       <Trash2 className="w-4 h-4" />
@@ -283,30 +274,34 @@ export default function AccountsPage() {
                   </div>
                 </div>
 
-                <div className="space-y-1.5 text-xs text-gray-500 mb-6 bg-gray-50 p-3 rounded-lg font-mono">
-                  <div className="flex justify-between">
-                    <span className="text-gray-400">原始 ID:</span>
-                    <span>{acc.originalId || "未填写"}</span>
+                <div className="space-y-2 text-xs mb-5 bg-[#fafaf8] border border-zinc-100 p-3.5 rounded-xl">
+                  <div className="flex justify-between gap-2">
+                    <span className="text-zinc-500">原始 ID</span>
+                    <span className="font-mono text-zinc-700">
+                      {acc.originalId || "未填写"}
+                    </span>
                   </div>
-                  <div className="flex justify-between">
-                    <span className="text-gray-400">授权模式:</span>
-                    <span className="text-gray-700">
+                  <div className="flex justify-between gap-2">
+                    <span className="text-zinc-500">授权模式</span>
+                    <span className="text-zinc-800 font-medium">
                       {acc.authType === "direct" ? "开发者凭据 (AppSecret)" : "第三方开放平台"}
                     </span>
                   </div>
-                  <div className="flex justify-between">
-                    <span className="text-gray-400">密钥状态:</span>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-zinc-500">密钥状态</span>
                     <span
                       className={
-                        acc.hasAppsecret ? "text-emerald-700 font-semibold" : "text-amber-600"
+                        acc.hasAppsecret
+                          ? "text-emerald-800 font-medium"
+                          : "text-amber-700 font-medium"
                       }
                     >
-                      {acc.hasAppsecret ? "已安全配置 (已脱敏)" : "未配置"}
+                      {acc.hasAppsecret ? "已安全配置（已脱敏）" : "未配置"}
                     </span>
                   </div>
-                  <div className="flex justify-between">
-                    <span className="text-gray-400">文章总数:</span>
-                    <span className="text-gray-700 font-semibold">
+                  <div className="flex justify-between gap-2">
+                    <span className="text-zinc-500">本地文章记录</span>
+                    <span className="text-zinc-900 font-semibold tabular-nums">
                       {acc._count?.articles ?? 0} 篇
                     </span>
                   </div>
@@ -314,19 +309,19 @@ export default function AccountsPage() {
 
                 <div className="flex items-center justify-between">
                   {isSelected ? (
-                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 bg-emerald-50 px-3 py-1.5 rounded-lg">
-                      <CheckCircle2 className="w-4 h-4" /> 当前工作账号
+                    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-800 bg-emerald-50 ring-1 ring-inset ring-emerald-600/20 px-3 py-1.5 rounded-xl">
+                      <CheckCircle2 className="w-3.5 h-3.5" /> 当前工作账号
                     </span>
                   ) : (
                     <button
                       type="button"
                       onClick={() => {
                         setCurrentAccount(acc);
-                        toast.info(`已切换至公众号【${acc.name}】`);
+                        toast.info(`已切换至公众号「${acc.name}」`);
                       }}
-                      className="px-3.5 py-1.5 rounded-lg border border-gray-200 text-xs font-medium text-gray-700 hover:bg-gray-50 transition-colors"
+                      className="px-3.5 py-1.5 rounded-xl border border-zinc-200/90 bg-white text-xs font-medium text-zinc-700 hover:bg-zinc-50 hover:text-zinc-900 transition-colors"
                     >
-                      切换到此账号
+                      切换为当前账号
                     </button>
                   )}
                 </div>
@@ -336,94 +331,121 @@ export default function AccountsPage() {
         </div>
       )}
 
-      {/* 微信白名单与配置提示 */}
-      <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-6 text-xs text-amber-900 leading-relaxed">
-        <h4 className="font-semibold text-sm mb-2 flex items-center gap-1.5 text-amber-800">
-          <Shield className="w-4 h-4 text-amber-600" /> 微信公众平台开发者接口配置提示
+      {/* 微信白名单配置提示 */}
+      <div className="editorial-card rounded-2xl p-5 bg-[#fafaf8] text-xs text-zinc-600 leading-relaxed">
+        <h4 className="font-semibold text-sm mb-2 flex items-center gap-2 text-zinc-900">
+          <Shield className="w-4 h-4 text-emerald-700" />
+          微信公众平台开发者配置说明
         </h4>
-        <ul className="list-disc pl-5 space-y-1 text-amber-800">
+        <ul className="list-disc pl-5 space-y-1.5 text-zinc-600">
           <li>
-            使用 <strong>开发者凭证模式 (AppID + AppSecret)</strong> 时，必须登录{" "}
+            使用 <strong className="text-zinc-800">开发者凭证模式 (AppID + AppSecret)</strong>{" "}
+            时，请登录{" "}
             <a
               href="https://mp.weixin.qq.com"
               target="_blank"
               rel="noreferrer"
-              className="text-amber-900 font-semibold underline inline-flex items-center gap-0.5"
+              className="text-emerald-800 font-medium underline underline-offset-2 inline-flex items-center gap-0.5 hover:text-emerald-900"
             >
               微信公众平台 <ExternalLink className="w-3 h-3" />
             </a>{" "}
-            - 设置与开发 - 基本配置中，将部署本系统的服务器
-            <strong>出口 IP 添加到“IP 白名单”</strong>中，否则调用接口会报错 40164。
+            — 设置与开发 — 基本配置，将当前服务器的出口 IP 添加至
+            <strong className="text-zinc-800">「IP 白名单」</strong>，避免触发 40164 校验失败。
           </li>
           <li>
-            后续支持一键升级至开放平台第三方扫码授权模式，届时无需在每个公众号后台配置 IP 白名单。
+            接口响应始终执行安全白名单脱敏，服务端绝不向浏览器下发 AppSecret 或 AccessToken 明文。
           </li>
         </ul>
       </div>
 
       {/* 弹窗：添加公众号 */}
       {modalOpen && (
-        <div className="fixed inset-0 bg-black/40 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl relative">
-            <h2 className="text-lg font-bold text-gray-900 mb-1">绑定新微信公众号</h2>
-            <p className="text-xs text-gray-500 mb-5">填写公众号基本配置以开通接口推送能力</p>
+        <div
+          className="fixed inset-0 bg-zinc-950/40 backdrop-blur-[2px] z-50 flex items-center justify-center p-4"
+          onClick={() => !saving && setModalOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-zinc-200/80"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between mb-4">
+              <div>
+                <h2 className="text-base font-semibold text-zinc-900 tracking-tight">
+                  绑定新微信公众号
+                </h2>
+                <p className="text-xs text-zinc-500 mt-0.5">
+                  填写公众号开发者凭据以启用草稿与发布接口
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setModalOpen(false)}
+                className="p-1 rounded-lg text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
 
             {errorMsg && (
-              <div className="mb-4 p-3 bg-red-50 border border-red-200 text-red-600 text-xs rounded-lg">
+              <div className="mb-4 p-3 bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-xl">
                 {errorMsg}
               </div>
             )}
 
             <form onSubmit={handleAddAccount} className="space-y-4">
               <div>
-                <label className="block text-xs font-semibold text-gray-700 mb-1">
-                  公众号名称 <span className="text-red-500">*</span>
+                <label className="block text-xs font-medium text-zinc-700 mb-1.5">
+                  公众号名称 <span className="text-rose-600">*</span>
                 </label>
                 <input
                   type="text"
                   required
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  placeholder="例如：科技早知道"
-                  className="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                  placeholder="例如：技术周刊"
+                  className="w-full px-3.5 py-2.5 rounded-xl text-sm editorial-input"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-gray-700 mb-1">
-                  开发者 AppID <span className="text-red-500">*</span>
+                <label className="block text-xs font-medium text-zinc-700 mb-1.5">
+                  开发者 AppID <span className="text-rose-600">*</span>
                 </label>
                 <input
                   type="text"
                   required
                   value={appid}
                   onChange={(e) => setAppid(e.target.value.trim())}
-                  placeholder="wx开头的18位字符"
-                  className="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-lg text-sm font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                  placeholder="wx 开头的 18 位字符"
+                  className="w-full px-3.5 py-2.5 rounded-xl text-sm font-mono editorial-input"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-gray-700 mb-1">
-                  开发者 AppSecret <span className="text-red-500">*</span>
+                <label className="block text-xs font-medium text-zinc-700 mb-1.5">
+                  开发者 AppSecret <span className="text-rose-600">*</span>
                 </label>
                 <input
                   type="password"
                   required
                   value={appsecret}
                   onChange={(e) => setAppsecret(e.target.value.trim())}
-                  placeholder="32位开发者密钥"
-                  className="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-lg text-sm font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                  placeholder="32 位开发者密钥"
+                  className="w-full px-3.5 py-2.5 rounded-xl text-sm font-mono editorial-input"
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-2 gap-3.5">
                 <div>
-                  <label className="block text-xs font-medium text-gray-700 mb-1">账号类型</label>
+                  <label className="block text-xs font-medium text-zinc-700 mb-1.5">
+                    账号类型
+                  </label>
                   <select
                     value={accountType}
                     onChange={(e) => setAccountType(e.target.value)}
-                    className="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                    className="w-full px-3 py-2.5 rounded-xl text-sm editorial-input"
                   >
                     <option value="service">服务号</option>
                     <option value="subscription">订阅号</option>
@@ -431,33 +453,33 @@ export default function AccountsPage() {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-gray-700 mb-1">
-                    原始 ID (选填)
+                  <label className="block text-xs font-medium text-zinc-700 mb-1.5">
+                    原始 ID（选填）
                   </label>
                   <input
                     type="text"
                     value={originalId}
                     onChange={(e) => setOriginalId(e.target.value.trim())}
                     placeholder="gh_xxx"
-                    className="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-lg text-sm font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                    className="w-full px-3.5 py-2.5 rounded-xl text-sm font-mono editorial-input"
                   />
                 </div>
               </div>
 
-              <div className="flex items-center justify-end gap-3 pt-4 border-t border-gray-100">
+              <div className="flex items-center justify-end gap-2.5 pt-4 border-t border-zinc-100">
                 <button
                   type="button"
                   onClick={() => setModalOpen(false)}
-                  className="px-4 py-2 border border-gray-200 rounded-lg text-xs font-medium text-gray-600 hover:bg-gray-50"
+                  className="px-4 py-2 border border-zinc-200 bg-white rounded-xl text-xs font-medium text-zinc-700 hover:bg-zinc-50"
                 >
                   取消
                 </button>
                 <button
                   type="submit"
                   disabled={saving}
-                  className="px-4 py-2 bg-emerald-600 text-white rounded-lg text-xs font-medium hover:bg-emerald-700 disabled:opacity-50"
+                  className="px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-xs font-medium disabled:opacity-50"
                 >
-                  {saving ? "保存中..." : "确认添加"}
+                  {saving ? "保存中..." : "确认绑定"}
                 </button>
               </div>
             </form>
@@ -465,66 +487,90 @@ export default function AccountsPage() {
         </div>
       )}
 
-      {/* 弹窗：编辑/修改公众号信息 */}
+      {/* 弹窗：编辑公众号信息 */}
       {editModalOpen && (
-        <div className="fixed inset-0 bg-black/40 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl relative">
-            <h2 className="text-lg font-bold text-gray-900 mb-1">修改公众号配置</h2>
-            <p className="text-xs text-gray-500 mb-5">可修改公众号显示名称、账号类型及密钥等配置</p>
+        <div
+          className="fixed inset-0 bg-zinc-950/40 backdrop-blur-[2px] z-50 flex items-center justify-center p-4"
+          onClick={() => !editSaving && setEditModalOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-zinc-200/80"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between mb-4">
+              <div>
+                <h2 className="text-base font-semibold text-zinc-900 tracking-tight">
+                  修改公众号配置
+                </h2>
+                <p className="text-xs text-zinc-500 mt-0.5">
+                  可修改名称、账号类型及重置 AppSecret（留空保持原密钥）
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditModalOpen(false)}
+                className="p-1 rounded-lg text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
 
             {editError && (
-              <div className="mb-4 p-3 bg-red-50 border border-red-200 text-red-600 text-xs rounded-lg">
+              <div className="mb-4 p-3 bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-xl">
                 {editError}
               </div>
             )}
 
             <form onSubmit={handleUpdateAccount} className="space-y-4">
               <div>
-                <label className="block text-xs font-semibold text-gray-700 mb-1">
-                  公众号名称 <span className="text-red-500">*</span>
+                <label className="block text-xs font-medium text-zinc-700 mb-1.5">
+                  公众号名称 <span className="text-rose-600">*</span>
                 </label>
                 <input
                   type="text"
                   required
                   value={editName}
                   onChange={(e) => setEditName(e.target.value)}
-                  placeholder="例如：科技早知道"
-                  className="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                  className="w-full px-3.5 py-2.5 rounded-xl text-sm editorial-input"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-gray-700 mb-1">
-                  开发者 AppID (不可修改)
+                <label className="block text-xs font-medium text-zinc-700 mb-1.5">
+                  开发者 AppID（不可修改）
                 </label>
                 <input
                   type="text"
                   disabled
                   value={editAppid}
-                  className="w-full px-3 py-2 bg-gray-100 border border-gray-200 rounded-lg text-sm font-mono text-gray-500 cursor-not-allowed"
+                  className="w-full px-3.5 py-2.5 bg-zinc-100 border border-zinc-200 rounded-xl text-sm font-mono text-zinc-500 cursor-not-allowed"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-gray-700 mb-1">
-                  开发者 AppSecret (留空表示不修改)
+                <label className="block text-xs font-medium text-zinc-700 mb-1.5">
+                  开发者 AppSecret（留空表示不修改）
                 </label>
                 <input
                   type="password"
                   value={editAppsecret}
                   onChange={(e) => setEditAppsecret(e.target.value.trim())}
-                  placeholder="若无需重置密钥请留空"
-                  className="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-lg text-sm font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                  placeholder="无需重置密钥请留空"
+                  className="w-full px-3.5 py-2.5 rounded-xl text-sm font-mono editorial-input"
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-2 gap-3.5">
                 <div>
-                  <label className="block text-xs font-medium text-gray-700 mb-1">账号类型</label>
+                  <label className="block text-xs font-medium text-zinc-700 mb-1.5">
+                    账号类型
+                  </label>
                   <select
                     value={editAccountType}
                     onChange={(e) => setEditAccountType(e.target.value)}
-                    className="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                    className="w-full px-3 py-2.5 rounded-xl text-sm editorial-input"
                   >
                     <option value="service">服务号</option>
                     <option value="subscription">订阅号</option>
@@ -532,29 +578,31 @@ export default function AccountsPage() {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-gray-700 mb-1">原始 ID</label>
+                  <label className="block text-xs font-medium text-zinc-700 mb-1.5">
+                    原始 ID
+                  </label>
                   <input
                     type="text"
                     value={editOriginalId}
                     onChange={(e) => setEditOriginalId(e.target.value.trim())}
                     placeholder="gh_xxx"
-                    className="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-lg text-sm font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                    className="w-full px-3.5 py-2.5 rounded-xl text-sm font-mono editorial-input"
                   />
                 </div>
               </div>
 
-              <div className="flex items-center justify-end gap-3 pt-4 border-t border-gray-100">
+              <div className="flex items-center justify-end gap-2.5 pt-4 border-t border-zinc-100">
                 <button
                   type="button"
                   onClick={() => setEditModalOpen(false)}
-                  className="px-4 py-2 border border-gray-200 rounded-lg text-xs font-medium text-gray-600 hover:bg-gray-50"
+                  className="px-4 py-2 border border-zinc-200 bg-white rounded-xl text-xs font-medium text-zinc-700 hover:bg-zinc-50"
                 >
                   取消
                 </button>
                 <button
                   type="submit"
                   disabled={editSaving}
-                  className="px-4 py-2 bg-emerald-600 text-white rounded-lg text-xs font-medium hover:bg-emerald-700 disabled:opacity-50"
+                  className="px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-xs font-medium disabled:opacity-50"
                 >
                   {editSaving ? "保存中..." : "保存修改"}
                 </button>

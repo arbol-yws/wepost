@@ -47,25 +47,25 @@ export function Pagination({
   const safeTotalPages = Math.max(1, totalPages);
 
   return (
-    <div className="mt-8 flex flex-col sm:flex-row items-center justify-between gap-4 p-4 bg-white border border-gray-200 rounded-2xl shadow-sm">
-      <span className="text-xs text-gray-500">
-        第 <span className="font-semibold text-gray-800">{page}</span> /{" "}
-        <span className="font-semibold text-gray-800">{safeTotalPages}</span> 页 (共{" "}
-        <span className="font-semibold text-gray-800">{total}</span> {unitLabel}，每页{" "}
-        {pageSize} 篇)
+    <div className="mt-8 flex flex-col sm:flex-row items-center justify-between gap-4 px-5 py-3.5 editorial-card rounded-2xl">
+      <span className="text-xs text-zinc-500 tabular-nums">
+        第 <span className="font-semibold text-zinc-900">{page}</span> /{" "}
+        <span className="font-semibold text-zinc-900">{safeTotalPages}</span> 页 · 共{" "}
+        <span className="font-semibold text-zinc-900">{total}</span> {unitLabel}（每页{" "}
+        {pageSize} 篇）
       </span>
 
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-1.5">
         <button
           type="button"
           onClick={() => onPageChange(Math.max(1, page - 1))}
           disabled={page <= 1 || loading}
-          className="inline-flex items-center gap-1 px-3 py-1.5 border border-gray-200 rounded-xl text-xs font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+          className="inline-flex items-center gap-1 px-3 py-1.5 border border-zinc-200/90 bg-white rounded-xl text-xs font-medium text-zinc-700 hover:bg-zinc-50 hover:border-zinc-300 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
         >
           <ChevronLeft className="w-3.5 h-3.5" /> 上一页
         </button>
 
-        <div className="flex items-center gap-1 px-1">
+        <div className="flex items-center gap-1 px-1 tabular-nums">
           {Array.from({ length: safeTotalPages }).map((_, idx) => {
             const pNum = idx + 1;
             if (pNum === 1 || pNum === safeTotalPages || Math.abs(pNum - page) <= 1) {
@@ -75,10 +75,10 @@ export function Pagination({
                   type="button"
                   disabled={loading}
                   onClick={() => onPageChange(pNum)}
-                  className={`w-7 h-7 rounded-lg text-xs font-medium transition-colors ${
+                  className={`min-w-[30px] h-7 px-1.5 rounded-lg text-xs font-medium transition-colors ${
                     page === pNum
-                      ? "bg-emerald-600 text-white"
-                      : "text-gray-600 hover:bg-gray-100"
+                      ? "bg-emerald-700 text-white shadow-sm"
+                      : "text-zinc-600 hover:bg-zinc-100"
                   }`}
                 >
                   {pNum}
@@ -87,8 +87,8 @@ export function Pagination({
             }
             if (pNum === page - 2 || pNum === page + 2) {
               return (
-                <span key={pNum} className="text-xs text-gray-400 px-0.5">
-                  ...
+                <span key={pNum} className="text-xs text-zinc-400 px-1">
+                  …
                 </span>
               );
             }
@@ -100,7 +100,7 @@ export function Pagination({
           type="button"
           onClick={() => onPageChange(Math.min(safeTotalPages, page + 1))}
           disabled={page >= safeTotalPages || loading}
-          className="inline-flex items-center gap-1 px-3 py-1.5 border border-gray-200 rounded-xl text-xs font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+          className="inline-flex items-center gap-1 px-3 py-1.5 border border-zinc-200/90 bg-white rounded-xl text-xs font-medium text-zinc-700 hover:bg-zinc-50 hover:border-zinc-300 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
         >
           下一页 <ChevronRight className="w-3.5 h-3.5" />
         </button>

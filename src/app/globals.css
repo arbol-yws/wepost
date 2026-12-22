@@ -3,12 +3,48 @@
 @tailwind utilities;
 
 :root {
-  --background: #f8fafc;
-  --foreground: #0f172a;
+  --canvas: #f7f7f5;
+  --surface: #ffffff;
+  --surface-muted: #f3f3ef;
+  --ink: #18181b;
+  --ink-secondary: #52525b;
+  --ink-muted: #71717a;
+  --hairline: rgba(24, 24, 27, 0.08);
+  --accent: #047857;
 }
 
-body {
-  color: var(--foreground);
-  background: var(--background);
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+@layer base {
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  body {
+    color: var(--ink);
+    background-color: var(--canvas);
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
+      "Microsoft YaHei", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  }
+}
+
+@layer components {
+  .editorial-card {
+    background-color: var(--surface);
+    border: 1px solid rgba(24, 24, 27, 0.08);
+    box-shadow: 0 1px 2px rgba(24, 24, 27, 0.03), 0 6px 16px -8px rgba(24, 24, 27, 0.06);
+  }
+
+  .editorial-card-hover {
+    transition: border-color 160ms ease, box-shadow 160ms ease, transform 160ms ease;
+  }
+
+  .editorial-card-hover:hover {
+    border-color: rgba(24, 24, 27, 0.14);
+    box-shadow: 0 2px 4px rgba(24, 24, 27, 0.04), 0 12px 24px -12px rgba(24, 24, 27, 0.1);
+  }
+
+  .editorial-input {
+    @apply bg-[#fafaf8] border border-zinc-200/90 text-zinc-900 placeholder:text-zinc-400 transition-all duration-150 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/15 focus:border-emerald-600/60;
+  }
 }

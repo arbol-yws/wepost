@@ -10,8 +10,9 @@ import { FeedbackProvider } from "@/components/FeedbackProvider";
 
 /** 应用全局 SEO 元信息 */
 export const metadata: Metadata = {
-  title: "WePost - 微信公众号自动发布管理系统",
-  description: "支持公众号多账号授权、草稿浏览、富文本排版、正文图片转链与自动推送到草稿箱",
+  title: "WePost — 微信公众号发布控制台与 MCP 服务",
+  description:
+    "开源自托管的微信公众号多账号发布平台与 Model Context Protocol (MCP) 服务，支持图文排版、图片转链、草稿推送与 API Key 管理。",
 };
 
 /**
@@ -26,7 +27,7 @@ export default function RootLayout({
 }) {
   return (
     <html lang="zh-CN">
-      <body className="bg-slate-50 min-h-screen">
+      <body className="bg-[#f7f7f5] text-zinc-900 min-h-screen selection:bg-emerald-100 selection:text-emerald-900">
         <FeedbackProvider>
           <AccountProvider>
             <AppShell>{children}</AppShell>
